@@ -1,0 +1,743 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Staff Placement</title>
+<style>
+:root{
+  --bg:#f6f7f9; --panel:#fff; --ink:#1b1f24; --muted:#5d6670; --line:#dde1e6;
+  --accent:#2563eb; --accent-ink:#fff;
+  --ok:#cfd8e3; --fill:#2563eb; --gap:#dc2626; --none:transparent; --pref:#16a34a;
+  --soft:#eef2f7; --warn-bg:#fff7e6; --warn-ink:#8a5a00;
+}
+@media (prefers-color-scheme: dark){
+  :root:not([data-theme="light"]){
+    --bg:#111418; --panel:#1a1f25; --ink:#e7ebef; --muted:#9aa4af; --line:#2c333b;
+    --accent:#5b8def; --accent-ink:#fff;
+    --ok:#3a4552; --fill:#5b8def; --gap:#ef5350; --pref:#4ade80;
+    --soft:#222930; --warn-bg:#2d2615; --warn-ink:#f2c46d;
+  }
+}
+:root[data-theme="dark"]{
+  --bg:#111418; --panel:#1a1f25; --ink:#e7ebef; --muted:#9aa4af; --line:#2c333b;
+  --accent:#5b8def; --accent-ink:#fff;
+  --ok:#3a4552; --fill:#5b8def; --gap:#ef5350; --pref:#4ade80;
+  --soft:#222930; --warn-bg:#2d2615; --warn-ink:#f2c46d;
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+main{max-width:1100px;margin:0 auto;padding:20px 16px 60px}
+h1{font-size:1.5rem;margin:0 0 4px}
+h2{font-size:1.1rem;margin:0 0 10px}
+h3{font-size:.95rem;margin:14px 0 6px}
+p.lead{color:var(--muted);margin:0 0 18px}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:16px;margin-bottom:16px}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+@media (max-width:800px){.grid2{grid-template-columns:1fr}}
+textarea{width:100%;min-height:160px;font:13px/1.4 ui-monospace,Menlo,Consolas,monospace;padding:8px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--ink);resize:vertical}
+input[type=text],input[type=number]{padding:5px 7px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--ink);font:inherit}
+input[type=number]{width:64px}
+button{font:inherit;padding:7px 14px;border-radius:6px;border:1px solid var(--line);background:var(--soft);color:var(--ink);cursor:pointer}
+button.primary{background:var(--accent);color:var(--accent-ink);border-color:var(--accent);font-weight:600}
+button.small{padding:3px 9px;font-size:13px}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.muted{color:var(--muted)}
+.small{font-size:13px}
+.sched-block{border:1px dashed var(--line);border-radius:8px;padding:10px;margin-bottom:10px}
+.sched-block .row{margin-bottom:6px}
+.hint{font-size:13px;color:var(--muted);margin:6px 0 0}
+details summary{cursor:pointer;color:var(--muted);font-size:13px}
+.table-wrap{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:13.5px}
+th,td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--line);vertical-align:top}
+th{color:var(--muted);font-weight:600;font-size:12.5px;text-transform:uppercase;letter-spacing:.03em}
+.warn{background:var(--warn-bg);color:var(--warn-ink);border-radius:6px;padding:8px 10px;font-size:13.5px;margin:8px 0}
+.tag{display:inline-block;font-size:12px;padding:1px 7px;border-radius:10px;background:var(--soft);color:var(--muted);margin-left:4px}
+.tag.pref{color:var(--pref)}
+.day-group{margin-bottom:14px}
+.day-group h3{margin:8px 0 6px;border-bottom:1px solid var(--line);padding-bottom:4px}
+.assign{display:grid;grid-template-columns:minmax(120px,1fr) 24px minmax(120px,1fr) minmax(130px,auto);gap:6px;align-items:baseline;padding:6px 0;border-bottom:1px solid var(--soft)}
+.assign .who{font-weight:600}
+.assign .why{grid-column:1 / -1;font-size:12.5px;color:var(--muted)}
+@media (max-width:600px){.assign{grid-template-columns:1fr 20px 1fr}.assign .when{grid-column:1 / -1}}
+.tl-loc{margin-bottom:16px}
+.tl-row{display:grid;grid-template-columns:90px 1fr;gap:8px;align-items:center;margin:2px 0}
+.tl-label{font-size:12.5px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tl-bar{display:grid;grid-template-columns:repeat(48,1fr);height:16px;border-radius:3px;overflow:hidden;background:var(--soft)}
+.tl-bar div{border-right:1px solid var(--panel)}
+.tl-bar div:nth-child(2n){border-right-width:0}
+.c-ok{background:var(--ok)} .c-fill{background:var(--fill)} .c-gap{background:var(--gap)} .c-none{background:transparent}
+.tl-axis{display:grid;grid-template-columns:90px 1fr;gap:8px;font-size:11px;color:var(--muted)}
+.tl-axis .ticks{display:flex;justify-content:space-between}
+.legend{display:flex;gap:14px;flex-wrap:wrap;font-size:12.5px;color:var(--muted);margin-bottom:10px}
+.legend span::before{content:"";display:inline-block;width:12px;height:12px;border-radius:2px;margin-right:5px;vertical-align:-2px;background:var(--c)}
+.stats{display:flex;gap:10px;flex-wrap:wrap;margin-bottom:12px}
+.stat{background:var(--soft);border-radius:8px;padding:8px 12px;min-width:120px}
+.stat b{display:block;font-size:1.3rem}
+.hidden{display:none}
+@media print{.no-print{display:none!important}body{background:#fff;color:#000}.panel{border:none}}
+</style>
+</head>
+<body>
+<main>
+  <h1>Staff Placement</h1>
+  <p class="lead">Paste your current schedules and your free-staff availability. It finds the coverage gaps and recommends where each free staff member should go.</p>
+
+  <div class="grid2">
+    <section class="panel">
+      <h2>1. Current schedules</h2>
+      <div id="schedBlocks"></div>
+      <button class="small" id="addSched">+ Add another schedule</button>
+      <p class="hint">Copy cells straight from Excel / Sheets, or paste CSV. Either layout works:<br>
+        • <b>Grid:</b> staff names down the side, days (or dates) across the top, cells like <code>7a-3p</code> or <code>OFF</code>.<br>
+        • <b>List:</b> columns like Location, Date, Start, End, Staff.<br>
+        Shifts with staff <code>OPEN</code>, <code>VACANT</code> or blank are treated as unfilled.</p>
+    </section>
+
+    <section class="panel">
+      <h2>2. Free staff availability</h2>
+      <textarea id="freeInput" placeholder="Name	Mon	Tue	Wed&#10;Jordan	7a-3p	OFF	3p-11p"></textarea>
+      <p class="hint">Same formats. Optional <b>Location / Preferred</b> column lists houses they know or prefer (separate several with commas or slashes); they're placed there first when it makes sense.</p>
+    </section>
+  </div>
+
+  <section class="panel no-print">
+    <div class="row">
+      <button class="primary" id="analyze">Find placements</button>
+      <button id="loadSample">Load example data</button>
+      <button id="clearAll">Clear</button>
+      <span class="muted small" id="saveNote"></span>
+    </div>
+    <details style="margin-top:10px">
+      <summary>Options</summary>
+      <div class="row small" style="margin-top:8px;gap:16px">
+        <label>Shortest placement <input type="number" id="optMin" value="2" min="0.5" step="0.5"> h</label>
+        <label>Longest placement <input type="number" id="optMax" value="12" min="1" step="0.5"> h</label>
+        <label><input type="checkbox" id="optPattern" checked> Fill to each house's usual staffing level</label>
+        <label><input type="checkbox" id="optOnlyPref"> Only place staff at their listed locations</label>
+      </div>
+    </details>
+  </section>
+
+  <div id="warnings"></div>
+
+  <section class="panel hidden" id="settingsPanel">
+    <h2>3. Coverage needed per location</h2>
+    <p class="hint" style="margin-top:0">Detected from your schedules — adjust and press <b>Find placements</b> again. "Usual level" means: at each time of day, the number of staff most days have.</p>
+    <div class="table-wrap"><table id="locTable"></table></div>
+  </section>
+
+  <section class="panel hidden" id="resultsPanel">
+    <div class="row" style="justify-content:space-between">
+      <h2 style="margin:0">Recommended placements</h2>
+      <div class="row no-print"><button class="small" id="copyText">Copy as text</button><button class="small" onclick="window.print()">Print</button></div>
+    </div>
+    <div class="stats" id="stats" style="margin-top:12px"></div>
+    <div id="assignments"></div>
+    <div id="leftover"></div>
+  </section>
+
+  <section class="panel hidden" id="timelinePanel">
+    <h2>Coverage by location</h2>
+    <div class="legend">
+      <span style="--c:var(--ok)">Already covered</span>
+      <span style="--c:var(--fill)">Filled by a recommendation</span>
+      <span style="--c:var(--gap)">Still short</span>
+    </div>
+    <div id="timeline"></div>
+  </section>
+
+  <section class="panel hidden" id="parsedPanel">
+    <details>
+      <summary>Check how your data was read</summary>
+      <div id="parsed"></div>
+    </details>
+  </section>
+</main>
+
+<script>
+(() => {
+'use strict';
+const SLOT = 30, SPD = 48; // 30-minute slots, 48 per day
+const DOW = ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const norm = s => String(s || '').trim().toLowerCase().replace(/\s+/g, ' ');
+
+/* ---------------- storage ---------------- */
+const store = {
+  get(k, d) { try { const v = localStorage.getItem('staffPlace.' + k); return v == null ? d : JSON.parse(v); } catch { return d; } },
+  set(k, v) { try { localStorage.setItem('staffPlace.' + k, JSON.stringify(v)); } catch {} }
+};
+
+/* ---------------- schedule blocks UI ---------------- */
+function addSchedBlock(loc = '', text = '') {
+  const div = document.createElement('div');
+  div.className = 'sched-block';
+  div.innerHTML = `<div class="row"><input type="text" class="loc" placeholder="Location name (if the paste has no Location column)" style="flex:1">
+    <button class="small rm" title="Remove">✕</button></div>
+    <textarea class="txt" placeholder="Name	Mon	Tue	Wed&#10;Alex	7a-3p	7a-3p	OFF&#10;OPEN	3p-11p		3p-11p"></textarea>`;
+  div.querySelector('.loc').value = loc;
+  div.querySelector('.txt').value = text;
+  div.querySelector('.rm').onclick = () => { div.remove(); if (!$('schedBlocks').children.length) addSchedBlock(); save(); };
+  div.addEventListener('input', save);
+  $('schedBlocks').appendChild(div);
+}
+function getSchedBlocks() {
+  return [...document.querySelectorAll('.sched-block')].map(b => ({ loc: b.querySelector('.loc').value.trim(), text: b.querySelector('.txt').value }));
+}
+function save() {
+  store.set('sched', getSchedBlocks());
+  store.set('free', $('freeInput').value);
+  store.set('opts', readOpts());
+  $('saveNote').textContent = 'Saved in this browser';
+}
+
+/* ---------------- parsing ---------------- */
+function splitRows(text) {
+  const lines = text.replace(/\r/g, '').split('\n');
+  const tab = lines.some(l => l.includes('\t'));
+  const rows = lines.map(l => tab ? l.split('\t') : parseCSVLine(l)).map(r => r.map(c => c.trim()));
+  return rows.filter(r => r.some(c => c !== ''));
+}
+function parseCSVLine(line) {
+  const out = []; let cur = '', q = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (q) { if (ch === '"') { if (line[i + 1] === '"') { cur += '"'; i++; } else q = false; } else cur += ch; }
+    else if (ch === '"') q = true;
+    else if (ch === ',') { out.push(cur); cur = ''; }
+    else cur += ch;
+  }
+  out.push(cur); return out;
+}
+
+// Day / date header or cell -> {date: Date|null, dow: 0-6|null, label}
+function parseDay(s) {
+  s = String(s || '').trim(); if (!s) return null;
+  let date = null, m;
+  if ((m = s.match(/\b(\d{4})-(\d{1,2})-(\d{1,2})\b/))) date = new Date(+m[1], m[2] - 1, +m[3]);
+  else if ((m = s.match(/\b(\d{1,2})[\/.](\d{1,2})(?:[\/.](\d{2,4}))?\b/))) {
+    let y = m[3] ? +m[3] : new Date().getFullYear(); if (y < 100) y += 2000;
+    const mo = +m[1], d = +m[2];
+    if (mo >= 1 && mo <= 12 && d >= 1 && d <= 31) date = new Date(y, mo - 1, d);
+  } else if ((m = s.match(/\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+(\d{1,2})(?:,?\s*(\d{4}))?/i))) {
+    const mo = 'janfebmaraprmayjunjulaugsepoctnovdec'.indexOf(m[1].toLowerCase()) / 3;
+    date = new Date(m[3] ? +m[3] : new Date().getFullYear(), mo, +m[2]);
+  }
+  let dow = null;
+  const w = s.match(/\b(sun|mon|tue|wed|thu|fri|sat)[a-z]*\b/i);
+  if (w) dow = DOW.findIndex(d => d.toLowerCase() === w[1].toLowerCase());
+  if (date && isNaN(date)) date = null;
+  if (date) dow = date.getDay();
+  if (dow == null) return null;
+  return { date, dow };
+}
+
+// "7a", "7:30 PM", "0700", "15:00", "noon"
+function parseTimeTok(t) {
+  t = t.trim().toLowerCase().replace(/\./g, '');
+  if (t === 'noon') return { h: 12, m: 0, fixed: true };
+  if (t === 'midnight' || t === 'mid') return { h: 0, m: 0, fixed: true };
+  const m = t.match(/^(\d{1,2})(?::?(\d{2}))?\s*(am|pm|a|p)?$/);
+  if (!m) return null;
+  let h = +m[1], mi = m[2] ? +m[2] : 0;
+  if (h > 24 || mi > 59) return null;
+  if (m[3]) { const pm = m[3][0] === 'p'; if (h === 12) h = pm ? 12 : 0; else if (pm) h += 12; return { h, m: mi, fixed: true }; }
+  if (h > 12 || h === 0 || /^0\d/.test(m[1]) || (m[2] && m[1].length === 2 && !t.includes(':'))) return { h: h % 24, m: mi, fixed: true };
+  return { h, m: mi, fixed: false };
+}
+// Resolve an ambiguous range like "7-3" or "11-7" into minutes [start, end) (end may exceed 1440)
+function resolveRange(a, b) {
+  const cands = x => x.fixed ? [x.h] : (x.h === 12 ? [12, 0] : [x.h, x.h + 12]);
+  let best = null;
+  for (const sh of cands(a)) for (const eh of cands(b)) {
+    const s = sh * 60 + a.m; let e = eh * 60 + b.m; if (e <= s) e += 1440;
+    const dur = (e - s) / 60;
+    let pen = Math.abs(dur - 8);
+    if (sh < 6) pen += 3;
+    if (!a.fixed && a.h === 11 && !b.fixed && b.h >= 6 && b.h <= 8 && sh === 23) pen -= 0.1; // classic 11-7 overnight
+    if (dur > 16) pen += 10;
+    if (!best || pen < best.pen) best = { s, e, pen };
+  }
+  return best;
+}
+const RANGE_RE = /(\d{1,2}(?::?\d{2})?\s*(?:a\.?m\.?|p\.?m\.?|a|p)?|noon|midnight)\s*(?:-|–|—|to)\s*(\d{1,2}(?::?\d{2})?\s*(?:a\.?m\.?|p\.?m\.?|a|p)?|noon|midnight)/gi;
+function parseRanges(s) {
+  const out = []; if (!s) return out;
+  if (/^\s*(off|x|-+|n\/?a|pto|vac\w*|sick|rdo|req\w*)\s*$/i.test(s)) return out;
+  for (const m of String(s).matchAll(RANGE_RE)) {
+    const a = parseTimeTok(m[1]), b = parseTimeTok(m[2]);
+    if (!a || !b) continue;
+    const r = resolveRange(a, b); if (r) out.push([r.s, r.e]);
+  }
+  return out;
+}
+function rangesFromStartEnd(s, e) {
+  const a = parseTimeTok(String(s || '')), b = parseTimeTok(String(e || ''));
+  if (!a || !b) return parseRanges(`${s}-${e}`);
+  const r = resolveRange(a, b); return r ? [[r.s, r.e]] : [];
+}
+
+const COLS = {
+  name: /^(name|staff|employee|emp|worker|who|staff name|employee name|assigned|assigned to)$|name|staff|employee/i,
+  loc: /location|house|site|program|home|unit|residence|facility|^loc|prefer|assign to|where/i,
+  day: /^(day|date|weekday|shift date|work date)$|date/i,
+  start: /start|^in$|^from$|begin|time in/i,
+  end: /^end|end time|^out$|^to$|finish|time out|^until/i,
+  time: /time|shift|hours|schedule/i,
+};
+const OPEN_RE = /^(open|vacant|tbd|tba|needed|need|unfilled|uncovered|\?+|-+)$/i;
+
+/** Parse one pasted table. Returns {shifts:[{name, locs, day, s, e, open}], notes:[]} */
+function parseTable(text, defaultLoc, kind) {
+  const rows = splitRows(text), notes = [], shifts = [], days = [];
+  if (!rows.length) return { shifts, notes, days };
+  // Find header row: first row with >=2 day headers, or with recognisable column names
+  let hIdx = rows.findIndex(r => r.filter(c => parseDay(c) && !parseRanges(c).length).length >= 2);
+  const wide = hIdx !== -1 && hIdx < 6;
+  if (!wide) hIdx = rows.findIndex(r => r.some(c => COLS.name.test(c) || COLS.day.test(c) || COLS.start.test(c)));
+  if (hIdx === -1) { notes.push('Could not find a header row (need day names/dates across the top, or column names like Name, Date, Start, End).'); return { shifts, notes, days }; }
+  const header = rows[hIdx];
+  const find = (re, exclude = []) => header.findIndex((c, i) => c && re.test(c) && !exclude.includes(i));
+
+  if (wide) {
+    const dayCols = header.map((c, i) => ({ i, d: parseDay(c) })).filter(x => x.d && !parseRanges(header[x.i]).length);
+    const dayIdxs = dayCols.map(x => x.i);
+    days.push(...dayCols.map(x => x.d));
+    let locCol = find(COLS.loc, dayIdxs);
+    let nameCol = find(COLS.name, [...dayIdxs, locCol]);
+    if (nameCol === -1) nameCol = header.findIndex((c, i) => !dayIdxs.includes(i) && i !== locCol);
+    if (nameCol === -1) nameCol = 0;
+    let curSection = '';
+    for (const r of rows.slice(hIdx + 1)) {
+      const name = (r[nameCol] || '').trim();
+      const hasTimes = dayCols.some(x => parseRanges(r[x.i]).length);
+      if (!hasTimes) { // a row with just a label is treated as a location section heading
+        const label = r.filter(Boolean);
+        if (label.length === 1 && kind === 'current' && !OPEN_RE.test(label[0])) curSection = label[0];
+        continue;
+      }
+      const locRaw = locCol !== -1 ? r[locCol] : '';
+      const locs = splitLocs(locRaw || curSection || defaultLoc);
+      for (const x of dayCols) for (const [s, e] of parseRanges(r[x.i]))
+        shifts.push({ name: OPEN_RE.test(name) ? '' : name, open: !name || OPEN_RE.test(name), locs, day: x.d, s, e });
+    }
+  } else {
+    const dayCol = find(COLS.day);
+    const startCol = find(COLS.start, [dayCol]);
+    const endCol = find(COLS.end, [dayCol, startCol]);
+    const timeCol = (startCol === -1 || endCol === -1) ? find(COLS.time, [dayCol, startCol, endCol]) : -1;
+    const locCol = find(COLS.loc, [dayCol, startCol, endCol, timeCol]);
+    const nameCol = find(COLS.name, [dayCol, startCol, endCol, timeCol, locCol]);
+    if (dayCol === -1) notes.push('No Day/Date column found in a list-style paste.');
+    let skipped = 0;
+    for (const r of rows.slice(hIdx + 1)) {
+      const day = dayCol !== -1 ? parseDay(r[dayCol]) : null;
+      let ranges = startCol !== -1 && endCol !== -1 ? rangesFromStartEnd(r[startCol], r[endCol]) : [];
+      if (!ranges.length && timeCol !== -1) ranges = parseRanges(r[timeCol]);
+      if (!ranges.length) ranges = r.flatMap((c, i) => i === dayCol ? [] : parseRanges(c)).slice(0, 1);
+      if (!day || !ranges.length) { if (r.some(Boolean)) skipped++; continue; }
+      const name = nameCol !== -1 ? (r[nameCol] || '').trim() : '';
+      const locs = splitLocs((locCol !== -1 && r[locCol]) || defaultLoc);
+      for (const [s, e] of ranges) shifts.push({ name: OPEN_RE.test(name) ? '' : name, open: !name || OPEN_RE.test(name), locs, day, s, e });
+    }
+    if (skipped) notes.push(`${skipped} row(s) skipped because the day or time could not be read.`);
+  }
+  return { shifts, notes, days };
+}
+function splitLocs(s) { return String(s || '').split(/[,;\/|]| & /).map(x => x.trim()).filter(Boolean); }
+
+/* ---------------- helpers ---------------- */
+function fmtMin(min) {
+  min = ((min % 1440) + 1440) % 1440;
+  let h = Math.floor(min / 60), m = min % 60;
+  const ap = h >= 12 ? 'p' : 'a'; h = h % 12 || 12;
+  return h + (m ? ':' + String(m).padStart(2, '0') : '') + ap;
+}
+function hrs(slots) { const h = slots * SLOT / 60; return (Number.isInteger(h) ? h : h.toFixed(1)) + 'h'; }
+function readOpts() {
+  return { min: +$('optMin').value || 2, max: +$('optMax').value || 12, pattern: $('optPattern').checked, onlyPref: $('optOnlyPref').checked };
+}
+
+/* ---------------- analysis ---------------- */
+let locSettings = store.get('locSettings', {}); // keyed by normalized location name
+let lastText = '';
+
+function analyze() {
+  save();
+  const opts = readOpts();
+  const warnings = [];
+  const current = [], free = [];
+  getSchedBlocks().forEach((b, i) => {
+    if (!b.text.trim()) return;
+    const r = parseTable(b.text, b.loc, 'current');
+    r.notes.forEach(n => warnings.push(`Schedule ${i + 1}: ${n}`));
+    r.shifts.forEach(s => { if (!s.locs.length) s.missingLoc = true; });
+    if (r.shifts.some(s => s.missingLoc)) warnings.push(`Schedule ${i + 1}: no location found — type a location name above that schedule.`);
+    const good = r.shifts.filter(s => s.locs.length);
+    good.forEach(s => s.gridDays = r.days);
+    current.push(...good);
+  });
+  const fr = parseTable($('freeInput').value, '', 'free');
+  fr.notes.forEach(n => warnings.push('Free staff: ' + n));
+  free.push(...fr.shifts.filter(s => s.name));
+
+  if (!current.length) warnings.push('No shifts were read from the current schedules.');
+  if (!free.length) warnings.push('No availability was read from the free staff list.');
+  $('warnings').innerHTML = warnings.map(w => `<div class="warn">${esc(w)}</div>`).join('');
+  if (!current.length) return;
+
+  // ---- time axis: real dates if every entry has one, otherwise a repeating week
+  const all = [...current, ...free];
+  const dateMode = all.every(s => s.day.date);
+  let base = 0, nDays;
+  if (dateMode) {
+    const ds = all.map(s => s.day.date.getTime());
+    base = Math.min(...ds);
+    nDays = Math.round((Math.max(...ds) - base) / 864e5) + 2; // +1 for overnight spill
+  } else {
+    if (all.some(s => s.day.date)) warnings.push('Some entries have dates and some only weekdays — matching everything by weekday.');
+    nDays = 7;
+  }
+  const total = nDays * SPD;
+  const dayIdx = d => dateMode ? Math.round((d.date.getTime() - base) / 864e5) : d.dow;
+  const wrap = i => dateMode ? i : ((i % total) + total) % total;
+  const toSlots = s => { const d = dayIdx(s.day); return [d * SPD + Math.floor(s.s / SLOT), d * SPD + Math.ceil(s.e / SLOT)]; };
+  const dayLabel = di => {
+    if (dateMode) { const d = new Date(base + di * 864e5); return `${DOW[d.getDay()]} ${d.getMonth() + 1}/${d.getDate()}`; }
+    return ['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'][((di % 7) + 7) % 7];
+  };
+  if (warnings.length) $('warnings').innerHTML = warnings.map(w => `<div class="warn">${esc(w)}</div>`).join('');
+
+  // ---- locations & current coverage
+  const locs = new Map(); // key -> {name, staffed[], open[], people:Set, days:Set}
+  const getLoc = name => {
+    const k = norm(name);
+    if (!locs.has(k)) locs.set(k, { key: k, name, staffed: new Int16Array(total), open: new Int16Array(total), people: new Set(), days: new Set() });
+    return locs.get(k);
+  };
+  const busy = new Map(); // staff name -> Uint8Array of busy slots
+  const busyOf = n => { const k = norm(n); if (!busy.has(k)) busy.set(k, new Uint8Array(total)); return busy.get(k); };
+  for (const sh of current) {
+    const L = getLoc(sh.locs[0]);
+    const [a, b] = toSlots(sh);
+    L.days.add(dayIdx(sh.day));
+    (sh.gridDays || []).forEach(d => L.days.add(dayIdx(d)));
+    if (sh.name) L.people.add(norm(sh.name));
+    for (let i = a; i < b; i++) { const w = wrap(i); if (w >= total) continue; (sh.open ? L.open : L.staffed)[w]++; if (sh.name) busyOf(sh.name)[w] = 1; }
+  }
+  const allDays = new Set(); locs.forEach(L => L.days.forEach(d => allDays.add(d)));
+  const days = [...allDays].sort((a, b) => a - b);
+
+  // ---- needed coverage per slot
+  for (const L of locs.values()) {
+    const st = locSettings[L.key] || {};
+    const days = [...L.days].sort((a, b) => a - b); // only the days this location's schedule covers
+    // default window: span of shifts by time of day; 24h if any overnight / near-continuous
+    const tod = new Uint8Array(SPD);
+    for (const d of days) for (let t = 0; t < SPD; t++) { const w = wrap(d * SPD + t); if (w < total && (L.staffed[w] || L.open[w])) tod[t] = 1; }
+    const covered = tod.reduce((a, b) => a + b, 0);
+    let ws = 0, we = 0;
+    if (covered >= SPD - 4) { ws = 0; we = 1440; }
+    else if (covered) {
+      // largest empty stretch of the day (circular) defines the closed hours
+      let bestLen = 0, bestStart = 0;
+      for (let t = 0; t < SPD; t++) {
+        if (tod[t]) continue;
+        let len = 0; while (len < SPD && !tod[(t + len) % SPD]) len++;
+        if (len > bestLen) { bestLen = len; bestStart = t; }
+      }
+      ws = ((bestStart + bestLen) % SPD) * SLOT; we = ws + (SPD - bestLen) * SLOT;
+    }
+    L.defWindow = [ws, we];
+    L.min = st.min ?? 1;
+    L.window = st.window || [ws, we];
+    L.usePattern = st.usePattern ?? opts.pattern;
+    L.skip = !!st.skip;
+
+    const need = new Int16Array(total);
+    // pattern: most common head-count at each time of day across the scheduled days (ties -> higher)
+    const pattern = new Int16Array(SPD);
+    if (L.usePattern && days.length >= 2) {
+      for (let t = 0; t < SPD; t++) {
+        const counts = {};
+        for (const d of days) { const w = wrap(d * SPD + t); if (w < total) { const v = L.staffed[w] + L.open[w]; counts[v] = (counts[v] || 0) + 1; } }
+        let bv = 0, bc = -1; for (const [v, c] of Object.entries(counts)) if (c > bc || (c === bc && +v > bv)) { bv = +v; bc = c; }
+        pattern[t] = bv;
+      }
+    }
+    const [w0, w1] = L.window;
+    const inWin = t => { const m = t * SLOT; return w1 - w0 >= 1440 || (m >= w0 && m < w1) || (m + 1440 >= w0 && m + 1440 < w1); };
+    for (const d of days) for (let t = 0; t < SPD; t++) {
+      const w = wrap(d * SPD + t); if (w >= total) continue;
+      let n = L.staffed[w] + L.open[w];
+      if (!L.skip) { n = Math.max(n, pattern[t]); if (inWin(t)) n = Math.max(n, L.min); } else n = L.staffed[w];
+      need[w] = Math.max(need[w], n);
+    }
+    L.need = need;
+    L.deficit = new Int16Array(total);
+    L.origDeficit = new Int16Array(total);
+    for (let i = 0; i < total; i++) { L.deficit[i] = Math.max(0, need[i] - L.staffed[i]); L.origDeficit[i] = L.deficit[i]; }
+    L.filled = new Int16Array(total);
+  }
+
+  // ---- free-staff availability windows (minus anything they already work)
+  const locByName = name => { const k = norm(name); if (locs.has(k)) return locs.get(k); for (const L of locs.values()) if (L.key.includes(k) || k.includes(L.key)) return L; return null; };
+  const unknownPrefs = new Set();
+  let windows = [];
+  for (const sh of free) {
+    const prefs = sh.locs.map(n => { const L = locByName(n); if (!L) unknownPrefs.add(n); return L; }).filter(Boolean);
+    const [a, b] = toSlots(sh);
+    const bz = busy.get(norm(sh.name));
+    let runStart = null;
+    for (let i = a; i <= b; i++) {
+      const ok = i < b && !(bz && bz[wrap(i)]);
+      if (ok && runStart == null) runStart = i;
+      if (!ok && runStart != null) { windows.push({ name: sh.name, key: norm(sh.name), prefs, a: runStart, b: i }); runStart = null; }
+    }
+  }
+  if (unknownPrefs.size) $('warnings').insertAdjacentHTML('beforeend', `<div class="warn">Preferred location(s) not found in the schedules: ${esc([...unknownPrefs].join(', '))}</div>`);
+
+  // ---- greedy placement
+  const minS = Math.max(1, Math.round(opts.min * 60 / SLOT)), maxS = Math.max(minS, Math.round(opts.max * 60 / SLOT));
+  const MERGE_GAP = 4; // join gap pieces separated by <= 2h
+  const staffBusy = new Map(); // key -> Uint8Array of assigned slots (stops double booking across overlapping windows)
+  const assignments = [];
+  const activeLocs = [...locs.values()].filter(L => !L.skip);
+
+  for (let guard = 0; guard < 2000; guard++) {
+    let best = null;
+    for (const w of windows) {
+      if (w.b - w.a < 1) continue;
+      const sb = staffBusy.get(w.key);
+      const cand = opts.onlyPref && w.prefs.length ? w.prefs : activeLocs;
+      for (const L of cand) {
+        // runs of deficit slots inside the window, merged across small holes
+        const runs = []; let cur = null;
+        for (let i = w.a; i < w.b; i++) {
+          const has = L.deficit[wrap(i)] > 0 && !(sb && sb[wrap(i)]);
+          if (has) { if (cur && i - cur[1] <= MERGE_GAP) cur[1] = i + 1; else { cur = [i, i + 1]; runs.push(cur); } }
+        }
+        for (let [s, e] of runs) {
+          // stretch to minimum length inside the window
+          while (e - s < minS && (e < w.b || s > w.a)) { if (e < w.b && !(sb && sb[wrap(e)])) e++; else if (s > w.a && !(sb && sb[wrap(s - 1)])) s--; else break; }
+          // cap to maximum length: slide to the best-covering stretch
+          if (e - s > maxS) {
+            let bs = s, bc = -1;
+            for (let x = s; x + maxS <= e; x++) { let c = 0; for (let i = x; i < x + maxS; i++) if (L.deficit[wrap(i)] > 0) c++; if (c > bc) { bc = c; bs = x; } }
+            s = bs; e = bs + maxS;
+          }
+          let covered = 0; for (let i = s; i < e; i++) if (L.deficit[wrap(i)] > 0) covered++;
+          if (!covered) continue;
+          const pref = w.prefs.includes(L), familiar = L.people.has(w.key);
+          const score = covered * (pref ? 1.3 : familiar ? 1.15 : 1) - (e - s - covered) * 0.3 + (e - s >= minS ? 0 : -2);
+          if (!best || score > best.score) best = { score, w, L, s, e, covered, pref, familiar };
+        }
+      }
+    }
+    if (!best || best.score <= 0) break;
+    const { w, L, s, e } = best;
+    // why: describe the shortage being fixed
+    let lowHave = Infinity, needAt = 0;
+    for (let i = s; i < e; i++) { const x = wrap(i); if (L.deficit[x] > 0) { const have = L.staffed[x] + L.filled[x]; if (have < lowHave) { lowHave = have; needAt = L.need[x]; } } }
+    for (let i = s; i < e; i++) { const x = wrap(i); if (L.deficit[x] > 0) L.deficit[x]--; L.filled[x]++; }
+    if (!staffBusy.has(w.key)) staffBusy.set(w.key, new Uint8Array(total));
+    const sb = staffBusy.get(w.key); for (let i = s; i < e; i++) sb[wrap(i)] = 1;
+    assignments.push({ name: w.name, loc: L.name, s, e, covered: best.covered, pref: best.pref, familiar: best.familiar, have: lowHave, need: needAt });
+    // split the window around the placement
+    windows = windows.flatMap(x => x !== w ? [x] : [{ ...x, b: s }, { ...x, a: e }].filter(y => y.b - y.a > 0));
+  }
+
+  // ---- leftover availability (unique per staff, after assignments)
+  const leftover = [];
+  for (const w of windows) {
+    const sb = staffBusy.get(w.key); let st = null;
+    for (let i = w.a; i <= w.b; i++) {
+      const ok = i < w.b && !(sb && sb[wrap(i)]);
+      if (ok && st == null) st = i;
+      if (!ok && st != null) { if (i - st >= minS) leftover.push({ name: w.name, s: st, e: i }); st = null; }
+    }
+  }
+  // remaining gaps
+  const gaps = [];
+  for (const L of locs.values()) {
+    let st = null;
+    for (let i = 0; i <= total; i++) {
+      const d = i < total ? L.deficit[i] : 0;
+      if (d > 0 && st == null) st = i;
+      if (d <= 0 && st != null) { let mx = 0; for (let j = st; j < i; j++) mx = Math.max(mx, L.deficit[j]); gaps.push({ loc: L.name, s: st, e: i, short: mx }); st = null; }
+    }
+  }
+
+  render({ locs, days, total, wrap, dayLabel, assignments, leftover, gaps, current, free, dateMode });
+}
+
+/* ---------------- rendering ---------------- */
+function render(ctx) {
+  const { locs, days, wrap, dayLabel, assignments, leftover, gaps } = ctx;
+  const when = (s, e) => `${fmtMin((s % 48) * SLOT)}–${fmtMin((e % 48) * SLOT)}`;
+  const dOf = s => Math.floor(s / SPD);
+
+  // settings table
+  $('settingsPanel').classList.remove('hidden');
+  const toHM = m => { m = m % 1440; return String(Math.floor(m / 60)).padStart(2, '0') + ':' + String(m % 60).padStart(2, '0'); };
+  $('locTable').innerHTML = `<tr><th>Location</th><th>Min staff on duty</th><th>During</th><th>Match usual level</th><th>Ignore</th></tr>` +
+    [...locs.values()].map(L => {
+      const full = L.window[1] - L.window[0] >= 1440;
+      return `<tr data-k="${esc(L.key)}"><td><b>${esc(L.name)}</b></td>
+      <td><input type="number" class="ls-min" min="0" value="${L.min}"></td>
+      <td class="small"><label><input type="checkbox" class="ls-24" ${full ? 'checked' : ''}> 24h</label>
+        <span class="ls-win ${full ? 'hidden' : ''}"> <input type="text" class="ls-ws" value="${toHM(L.window[0])}" size="5"> to <input type="text" class="ls-we" value="${toHM(L.window[1])}" size="5"></span></td>
+      <td><input type="checkbox" class="ls-pat" ${L.usePattern ? 'checked' : ''}></td>
+      <td><input type="checkbox" class="ls-skip" ${L.skip ? 'checked' : ''}></td></tr>`;
+    }).join('');
+  $('locTable').querySelectorAll('tr[data-k]').forEach(tr => {
+    const upd = () => {
+      const k = tr.dataset.k, full = tr.querySelector('.ls-24').checked;
+      tr.querySelector('.ls-win').classList.toggle('hidden', full);
+      let win = [0, 1440];
+      if (!full) {
+        const p = v => { const t = parseTimeTok(v); return t ? t.h * 60 + t.m : null; };
+        const a = p(tr.querySelector('.ls-ws').value), b = p(tr.querySelector('.ls-we').value);
+        if (a != null && b != null) win = [a, b > a ? b : b + 1440];
+      }
+      locSettings[k] = { min: +tr.querySelector('.ls-min').value || 0, window: win, usePattern: tr.querySelector('.ls-pat').checked, skip: tr.querySelector('.ls-skip').checked };
+      store.set('locSettings', locSettings);
+    };
+    tr.addEventListener('change', upd);
+  });
+
+  // stats
+  const filledHrs = assignments.reduce((a, x) => a + x.covered, 0);
+  const gapSlots = gaps.reduce((a, g) => a + (g.e - g.s) * g.short, 0);
+  $('resultsPanel').classList.remove('hidden');
+  $('stats').innerHTML = `<div class="stat"><b>${assignments.length}</b>placements</div>
+    <div class="stat"><b>${hrs(filledHrs)}</b>of gaps filled</div>
+    <div class="stat"><b>${hrs(gapSlots)}</b>still short</div>
+    <div class="stat"><b>${new Set(assignments.map(a => a.name)).size}</b>staff used</div>`;
+
+  // assignments grouped by day
+  const byDay = new Map();
+  [...assignments].sort((a, b) => a.s - b.s || a.loc.localeCompare(b.loc)).forEach(a => { const d = dOf(a.s); if (!byDay.has(d)) byDay.set(d, []); byDay.get(d).push(a); });
+  let html = assignments.length ? '' : '<p class="muted">No placements — either there are no gaps, or no free staff are available when gaps occur.</p>';
+  const lines = [];
+  for (const [d, list] of byDay) {
+    html += `<div class="day-group"><h3>${esc(dayLabel(d))}</h3>`;
+    lines.push(dayLabel(d).toUpperCase());
+    for (const a of list) {
+      const why = `${a.loc} has ${a.have} on duty where ${a.need} ${a.need === 1 ? 'is' : 'are'} needed — covers ${hrs(a.covered)} of shortage` +
+        (a.pref ? '; listed as preferred location' : a.familiar ? '; already works at this location' : '');
+      html += `<div class="assign"><span class="who">${esc(a.name)}</span><span class="muted">→</span><span>${esc(a.loc)}${a.pref ? '<span class="tag pref">preferred</span>' : a.familiar ? '<span class="tag">knows house</span>' : ''}</span>
+        <span class="when">${when(a.s, a.e)} <span class="muted small">(${hrs(a.e - a.s)})</span></span><span class="why">${esc(why)}</span></div>`;
+      lines.push(`  ${a.name} -> ${a.loc}  ${when(a.s, a.e)}`);
+    }
+    html += '</div>';
+  }
+  $('assignments').innerHTML = html;
+
+  let extra = '';
+  if (gaps.length) {
+    extra += `<h3>Still uncovered</h3><div class="table-wrap"><table><tr><th>Location</th><th>Day</th><th>Time</th><th>Short by</th></tr>` +
+      gaps.map(g => `<tr><td>${esc(g.loc)}</td><td>${esc(dayLabel(dOf(g.s)))}</td><td>${when(g.s, g.e)}</td><td>${g.short}</td></tr>`).join('') + '</table></div>';
+    lines.push('', 'STILL UNCOVERED'); gaps.forEach(g => lines.push(`  ${g.loc}  ${dayLabel(dOf(g.s))} ${when(g.s, g.e)}  (short ${g.short})`));
+  }
+  if (leftover.length) {
+    extra += `<h3>Free staff with time left over</h3><div class="table-wrap"><table><tr><th>Staff</th><th>Day</th><th>Available</th></tr>` +
+      leftover.sort((a, b) => a.s - b.s).map(l => `<tr><td>${esc(l.name)}</td><td>${esc(dayLabel(dOf(l.s)))}</td><td>${when(l.s, l.e)}</td></tr>`).join('') + '</table></div>';
+    lines.push('', 'UNUSED AVAILABILITY'); leftover.forEach(l => lines.push(`  ${l.name}  ${dayLabel(dOf(l.s))} ${when(l.s, l.e)}`));
+  }
+  $('leftover').innerHTML = extra;
+  lastText = lines.join('\n');
+
+  // timeline
+  $('timelinePanel').classList.remove('hidden');
+  let tl = '';
+  for (const L of locs.values()) {
+    tl += `<div class="tl-loc"><h3>${esc(L.name)}</h3>`;
+    for (const d of days) {
+      let cells = '';
+      for (let t = 0; t < SPD; t++) {
+        const x = wrap(d * SPD + t);
+        const cls = L.need[x] <= 0 && !L.staffed[x] ? 'c-none' : L.deficit[x] > 0 ? 'c-gap' : L.filled[x] > 0 && L.origDeficit[x] > 0 ? 'c-fill' : 'c-ok';
+        const tip = `${fmtMin(t * SLOT)} — scheduled ${L.staffed[x]}, added ${L.filled[x]}, need ${L.need[x]}`;
+        cells += `<div class="${cls}" title="${tip}"></div>`;
+      }
+      tl += `<div class="tl-row"><span class="tl-label">${esc(dayLabel(d))}</span><div class="tl-bar">${cells}</div></div>`;
+    }
+    tl += '</div>';
+  }
+  tl += `<div class="tl-axis"><span></span><div class="ticks"><span>12a</span><span>6a</span><span>12p</span><span>6p</span><span>12a</span></div></div>`;
+  $('timeline').innerHTML = tl;
+
+  // parsed data check
+  $('parsedPanel').classList.remove('hidden');
+  const dLab = s => s.day.date ? `${DOW[s.day.dow]} ${s.day.date.getMonth() + 1}/${s.day.date.getDate()}` : DOW[s.day.dow];
+  const tbl = (title, list, locHead) => `<h3>${title} (${list.length})</h3><div class="table-wrap"><table><tr><th>Staff</th><th>${locHead}</th><th>Day</th><th>Time</th></tr>` +
+    list.slice(0, 500).map(s => `<tr><td>${s.open ? '<i>open shift</i>' : esc(s.name)}</td><td>${esc(s.locs.join(', '))}</td><td>${dLab(s)}</td><td>${fmtMin(s.s)}–${fmtMin(s.e)}</td></tr>`).join('') + '</table></div>';
+  $('parsed').innerHTML = tbl('Current shifts', ctx.current, 'Location') + tbl('Free staff availability', ctx.free, 'Preferred');
+
+  $('resultsPanel').scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+
+/* ---------------- sample data ---------------- */
+const SAMPLE_A = `Name\tMon\tTue\tWed\tThu\tFri\tSat\tSun
+Alex R\t7a-3p\t7a-3p\t7a-3p\tOFF\t7a-3p\t7a-3p\tOFF
+Bri T\t7a-3p\t7a-3p\tOFF\t7a-3p\t7a-3p\tOFF\t7a-3p
+Casey M\t3p-11p\t3p-11p\t3p-11p\t3p-11p\tOFF\t3p-11p\t3p-11p
+Dana K\t3p-11p\tOFF\t3p-11p\t3p-11p\t3p-11p\t3p-11p\tOFF
+Eli P\t11p-7a\t11p-7a\t11p-7a\t11p-7a\t11p-7a\tOFF\tOFF
+OPEN\t\t\t\t\t\t11p-7a\t11p-7a`;
+const SAMPLE_B = `Location\tDay\tStart\tEnd\tStaff
+Birch St\tMon\t7:00\t15:00\tFrankie L
+Birch St\tMon\t15:00\t23:00\tGabe W
+Birch St\tTue\t7:00\t15:00\tFrankie L
+Birch St\tTue\t15:00\t23:00\t
+Birch St\tWed\t7:00\t15:00\tFrankie L
+Birch St\tWed\t15:00\t23:00\tGabe W
+Birch St\tThu\t7:00\t15:00\tHarper J
+Birch St\tThu\t15:00\t23:00\tGabe W
+Birch St\tFri\t7:00\t15:00\tHarper J
+Birch St\tFri\t15:00\t23:00\tGabe W`;
+const SAMPLE_FREE = `Name\tPreferred\tMon\tTue\tWed\tThu\tFri\tSat\tSun
+Jordan S\tMaple House\tOFF\t7a-3p\t7a-3p\t7a-11p\tOFF\t3p-11p\t7a-3p
+Kai N\t\t3p-11p\t3p-11p\tOFF\t7a-3p\t3p-11p\tOFF\tOFF
+Lee V\tBirch St\tOFF\t11a-11p\tOFF\tOFF\tOFF\t11p-7a\t11p-7a
+Morgan D\t\t7a-3p\tOFF\tOFF\tOFF\t7a-3p\t7a-3p\t3p-11p`;
+
+/* ---------------- wire up ---------------- */
+function init() {
+  const saved = store.get('sched', null);
+  if (saved && saved.length) saved.forEach(b => addSchedBlock(b.loc, b.text)); else addSchedBlock();
+  $('freeInput').value = store.get('free', '');
+  const o = store.get('opts', null);
+  if (o) { $('optMin').value = o.min; $('optMax').value = o.max; $('optPattern').checked = o.pattern; $('optOnlyPref').checked = o.onlyPref; }
+  $('freeInput').addEventListener('input', save);
+  document.querySelectorAll('details input').forEach(i => i.addEventListener('change', save));
+  $('addSched').onclick = () => { addSchedBlock(); save(); };
+  $('analyze').onclick = analyze;
+  $('loadSample').onclick = () => {
+    $('schedBlocks').innerHTML = '';
+    addSchedBlock('Maple House', SAMPLE_A); addSchedBlock('', SAMPLE_B);
+    $('freeInput').value = SAMPLE_FREE; locSettings = {}; store.set('locSettings', {});
+    analyze();
+  };
+  $('clearAll').onclick = () => {
+    if (!confirm('Clear all pasted schedules and settings?')) return;
+    $('schedBlocks').innerHTML = ''; addSchedBlock(); $('freeInput').value = '';
+    locSettings = {}; store.set('locSettings', {}); save();
+    ['settingsPanel', 'resultsPanel', 'timelinePanel', 'parsedPanel'].forEach(id => $(id).classList.add('hidden'));
+    $('warnings').innerHTML = '';
+  };
+  $('copyText').onclick = async () => {
+    try { await navigator.clipboard.writeText(lastText); $('copyText').textContent = 'Copied'; }
+    catch { prompt('Copy the text below:', lastText); }
+    setTimeout(() => $('copyText').textContent = 'Copy as text', 1500);
+  };
+}
+init();
+})();
+</script>
+</body>
+</html>
