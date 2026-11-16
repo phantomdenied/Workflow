@@ -150,13 +150,19 @@ function resolveRange(a, b) {
 }
 const RANGE_RE = /(\d{1,2}(?::?\d{2})?(?:\s*(?:am|pm|a|p)(?![a-z]))?|noon|midnight)\s*(?:-|–|—|to)\s*(\d{1,2}(?::?\d{2})?(?:\s*(?:am|pm|a|p)(?![a-z]))?|noon|midnight)(?![\d\/])/gi;
 function parseRanges(text) {
-  const out = [], bad = [];
+  const out = [], bad = [], fixes = [];
   for (const m of String(text || '').matchAll(RANGE_RE)) {
     const a = parseTimeTok(m[1]), b = parseTimeTok(m[2]);
-    const r = a && b ? resolveRange(a, b) : null;
-    if (r) out.push({ s: r.s, e: r.e, label: m[0].replace(/\s+/g, '') }); else bad.push(m[0]);
+    let r = a && b ? resolveRange(a, b) : null, label = m[0].replace(/\s+/g, '');
+    if (!r && a && b && a.fixed && a.h !== 12) {
+      // e.g. "10A-8A" is 22 hours — almost certainly 10P-8A
+      const flipped = { ...a, h: (a.h + 12) % 24 };
+      r = resolveRange(flipped, b);
+      if (r) { const fixedLabel = label.replace(/^(\d{1,2}(?::?\d{2})?\s*)(am|a|pm|p)/i, (x, n, ap) => n + ({ a: 'p', am: 'pm', p: 'a', pm: 'am' }[ap.toLowerCase()] || ap).toUpperCase()); fixes.push(`${label} → ${fixedLabel}`); label = fixedLabel; }
+    }
+    if (r) out.push({ s: r.s, e: r.e, label }); else bad.push(m[0]);
   }
-  return { ranges: out, bad };
+  return { ranges: out, bad, fixes };
 }
 const overlap = (s, e, [a, b]) => Math.max(0, Math.min(e, b) - Math.max(s, a));
 function typesOf(s, e) {
@@ -352,7 +358,7 @@ function parseTSS(info) {
     const s = { name: `${first} ${last}`.trim(), first, last, key: (last + ',' + first).toLowerCase(), label: lab, home: title(home), homeKey: home.toLowerCase(), noHouses, row: r, homeRow, days: [] };
     s.days = info.dayStarts.map(st => {
       const c = cellAt(r, st); const text = c ? c.text : '';
-      const { ranges, bad } = parseRanges(text);
+      const { ranges, bad, fixes } = parseRanges(text);
       const segs = [];
       for (const rg of ranges) {
         const types = typesOf(rg.s, rg.e);
@@ -363,7 +369,7 @@ function parseTSS(info) {
         });
       }
       segs.sort((p, q) => p.s - q.s);
-      return { text, segs, bad, long: segs.length > 1 };
+      return { text, segs, bad, fixes, long: segs.length > 1 };
     });
     staff.push(s);
   }
@@ -409,6 +415,7 @@ async function run() {
   const nDays = ref.dayStarts.length;
   const dayLabel = d => `${ref.dows[d] ? title(ref.dows[d]) : 'Day ' + (d + 1)} ${ref.dates[d] || ''}`.trim();
   houses.forEach(h => { if (h.info.dates.join() !== ref.dates.join()) warns.push(`${h.name}: dates (${h.info.dates[0]}…) don't match the TSS sheet (${ref.dates[0]}…) — matched by column.`); });
+  staff.forEach(s => s.days.forEach((dd, d) => dd.fixes.forEach(f => warns.push(`${s.name}, ${dayLabel(d)}: read ${f} (as written it would be over 16 hours).`))));
   staff.forEach(s => s.days.forEach((dd, d) => dd.bad.forEach(b => warns.push(`${s.name}, ${dayLabel(d)}: couldn't read "${b}" — fix it on the TSS sheet if it's a typo (e.g. 10A-8A → 10P-8A).`))));
   $('loaded').innerHTML = `Loaded: ${houses.map(h => `<b>${esc(h.name)}</b>${h.mins ? ` (${h.mins.N}/${h.mins.D}/${h.mins.E}${h.sex ? ', ' + (h.sex === 'M' ? 'male' : 'female') + ' only' : ''})` : ''}`).join(', ')}${tssInfo ? ` · TSS sheet: <b>${staff.length} staff</b>` : ''}`;
 
@@ -451,6 +458,9 @@ async function run() {
 
   // ---- greedy placement: biggest remaining shortage first; plain shift needs, then program/clinic/extras
   const remaining = (h, d, t, phase) => h.days[d].tokens.filter(x => x.type === t && x.extra === (phase === 'ext')).reduce((a, x) => a + x.n, 0);
+  // previous shift: 12-8 follows the evening before; 8-4 follows that morning's 12-8; 4-12 follows that day's 8-4
+  const prevOf = (d, t) => t === 'N' ? (d > 0 ? [d - 1, 'E'] : null) : t === 'D' ? [d, 'N'] : [d, 'D'];
+  const prevEmpty = (h, d, t) => { const p = prevOf(d, t); if (!p) return false; const c = h.days[p[0]].count[p[1]]; return c != null && c <= 0; };
   const allowed = (s, h) => !(h.sex && s.sex && h.sex !== s.sex) && !s.no.has(h.key);
   const anyNeed = (s, d, t) => houses.some(h => allowed(s, h) && (remaining(h, d, t, 'reg') > 0 || remaining(h, d, t, 'ext') > 0));
   for (const phase of ['reg', 'ext']) {
@@ -472,12 +482,13 @@ async function run() {
         for (const h of cands) {
           const rem = remaining(h, d, seg.type, phase);
           const cnt = h.days[d].count[seg.type] ?? 0, min = h.mins?.[seg.type] || 1;
-          const key = [rem, -(cnt / min), s.homeKey && h.key.startsWith(s.homeKey) ? 1 : 0];
-          if (!best || cmp(key, best.key) > 0) best = { key, s, d, seg, h, rem, cnt, min, note };
+          const pe = prevEmpty(h, d, seg.type);
+          const key = [cnt <= 0 ? 2 : pe ? 1 : 0, rem, -(cnt / min), s.homeKey && h.key.startsWith(s.homeKey) ? 1 : 0];
+          if (!best || cmp(key, best.key) > 0) best = { key, s, d, seg, h, rem, cnt, min, note, pe };
         }
       }));
       if (!best) break;
-      const { s, d, seg, h, rem, cnt, min, note } = best;
+      const { s, d, seg, h, rem, cnt, min, note, pe } = best;
       const tok = h.days[d].tokens.find(x => x.type === seg.type && x.extra === (phase === 'ext') && x.n > 0);
       tok.n--;
       h.days[d].count[seg.type] = cnt + 1;
@@ -485,7 +496,9 @@ async function run() {
       const why = phase === 'reg'
         ? `${h.name} ${TYPE_NAME[seg.type].toLowerCase()}: ${fmtNum(cnt)} on vs min ${fmtNum(min)}, ${rem} still needed`
         : `${h.name} extra need: "${tok.base}"`;
-      placements.push({ s, d, seg, h, phase, tok, why: note ? `${why}. ${note}.` : why });
+      const pr = pe ? prevOf(d, seg.type) : null;
+      const prio = cnt <= 0 ? 'PRIORITY — nobody on this shift. ' : pr ? `PRIORITY — no staff on the previous shift (${dayLabel(pr[0])} ${TYPE_NAME[pr[1]].toLowerCase()}). ` : '';
+      placements.push({ s, d, seg, h, phase, tok, prio: !!pe || cnt <= 0, why: prio + (note ? `${why}. ${note}.` : why) });
     }
   }
   function cmp(a, b) { for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return a[i] - b[i]; return 0; }
@@ -531,7 +544,7 @@ function renderResults() {
     lines.push(dayLabel(d).toUpperCase());
     for (const p of list) {
       html += `<div class="pl${p.pre ? ' pre' : ''}"><span class="who">${esc(p.s.name)}</span><span class="muted">→</span>
-        <span>${esc(p.h.name)}${p.pre ? '<span class="tag">already on schedule</span>' : p.phase === 'ext' ? '<span class="tag">extra</span>' : ''}</span>
+        <span>${esc(p.h.name)}${p.pre ? '<span class="tag">already on schedule</span>' : p.phase === 'ext' ? '<span class="tag">extra</span>' : ''}${p.prio ? '<span class="tag" style="color:var(--bad)">priority</span>' : ''}</span>
         <span class="when">${TYPE_NAME[p.seg.type]} · ${esc(p.seg.label)}</span><span class="why">${esc(p.why)}</span></div>`;
       lines.push(`  ${p.s.name} -> ${p.h.name}  ${p.seg.label}${p.pre ? ' (already on schedule)' : ''}`);
     }
