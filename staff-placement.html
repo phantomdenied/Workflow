@@ -219,9 +219,15 @@ function newPara(tc, text) {
   const doc = tc.ownerDocument, ps = kids(tc, 'p'), last = ps[ps.length - 1];
   const p = makeEl(doc, 'p');
   const pPr = last && kid(last, 'pPr'); if (pPr) p.appendChild(pPr.cloneNode(true));
-  const rr = tc.getElementsByTagNameNS(W, 'r')[0];
-  const rPr = rr && kid(rr, 'rPr');
-  const r = makeEl(doc, 'r'); if (rPr) r.appendChild(rPr.cloneNode(true));
+  // everything the tool writes: Arial Narrow, 8pt, black, bold — same as the rest of the schedule
+  const rPr = makeEl(doc, 'rPr');
+  const fonts = makeEl(doc, 'rFonts');
+  ['ascii', 'hAnsi', 'cs', 'eastAsia'].forEach(k => fonts.setAttributeNS(W, 'w:' + k, 'Arial Narrow'));
+  rPr.appendChild(fonts);
+  rPr.appendChild(makeEl(doc, 'b')); rPr.appendChild(makeEl(doc, 'bCs'));
+  const color = makeEl(doc, 'color'); color.setAttributeNS(W, 'w:val', '000000'); rPr.appendChild(color);
+  for (const k of ['sz', 'szCs']) { const e = makeEl(doc, k); e.setAttributeNS(W, 'w:val', '16'); rPr.appendChild(e); }
+  const r = makeEl(doc, 'r'); r.appendChild(rPr);
   const t = makeEl(doc, 't'); t.setAttributeNS('http://www.w3.org/XML/1998/namespace', 'xml:space', 'preserve'); t.textContent = text;
   r.appendChild(t); p.appendChild(r);
   return p;
