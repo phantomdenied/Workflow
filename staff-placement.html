@@ -97,8 +97,8 @@ select{font:inherit;padding:3px 6px;border-radius:6px;border:1px solid var(--lin
   </section>
 
   <section class="panel hidden" id="flagPanel">
-    <h2>Check these: NEEDS vs Mins</h2>
-    <p class="small muted" style="margin-top:0">Shifts where the house's count row and its Mins don't match what's written in NEEDS (before any TSS placement).</p>
+    <h2>Check these</h2>
+    <p class="small muted" style="margin-top:0">Before any TSS placement: shifts where the count row doesn't match the staff actually scheduled (grey rows are vacant and not counted), or where Mins and the count row don't match NEEDS.</p>
     <div class="table-wrap"><table id="flags"></table></div>
   </section>
 </main>
@@ -148,7 +148,7 @@ function resolveRange(a, b) {
   }
   return best;
 }
-const RANGE_RE = /(\d{1,2}(?::?\d{2})?\s*(?:am|pm|a|p)?|noon|midnight)\s*(?:-|–|—|to)\s*(\d{1,2}(?::?\d{2})?\s*(?:am|pm|a|p)?|noon|midnight)(?![\d\/])/gi;
+const RANGE_RE = /(\d{1,2}(?::?\d{2})?(?:\s*(?:am|pm|a|p)(?![a-z]))?|noon|midnight)\s*(?:-|–|—|to)\s*(\d{1,2}(?::?\d{2})?(?:\s*(?:am|pm|a|p)(?![a-z]))?|noon|midnight)(?![\d\/])/gi;
 function parseRanges(text) {
   const out = [], bad = [];
   for (const m of String(text || '').matchAll(RANGE_RE)) {
@@ -240,7 +240,7 @@ async function readDoc(name, buf) {
   const head = paras.join('\n');
   const tbl = body.getElementsByTagNameNS(W, 'tbl')[0];
   const rows = tbl ? kids(tbl, 'tr').map(tr => ({ tr, cells: rowCells(tr) })) : [];
-  rows.forEach(r => r.label = (r.cells[0]?.text || '').trim());
+  rows.forEach(r => { r.label = (r.cells[0]?.text || '').trim(); r.grey = isGreyRow(r); });
   const dateRow = rows.find(r => /^date/i.test(r.label));
   const info = { name, zip, doc, head, rows, dayStarts: [], dates: [], dows: [] };
   if (!dateRow) return info;
@@ -252,6 +252,16 @@ async function readDoc(name, buf) {
   info.dateRowIdx = rows.indexOf(dateRow);
   return info;
 }
+// A row shaded grey means the position is vacant (no staff in it), whatever name is written there.
+function isGreyFill(tc) {
+  const pr = kid(tc, 'tcPr'), shd = pr && kid(pr, 'shd');
+  const f = (wattr(shd, 'fill') || '').toUpperCase();
+  const m = f.match(/^([0-9A-F]{2})([0-9A-F]{2})([0-9A-F]{2})$/);
+  if (!m) return false;
+  const [r, g, b] = m.slice(1).map(x => parseInt(x, 16));
+  return Math.max(r, g, b) - Math.min(r, g, b) <= 16 && r < 0xF0;
+}
+function isGreyRow(r) { const n = r.cells.filter(c => isGreyFill(c.tc)).length; return n > 0 && n >= r.cells.length / 2; }
 const cellAt = (row, start) => row.cells.find(c => c.start <= start && start < c.start + c.span);
 // Some rows are shorter than the table (e.g. a header row with only Thu–Sun cells). Add empty cells, styled like the row's last cell, up to the needed column.
 function ensureCell(info, row, start) {
@@ -290,9 +300,22 @@ function parseHouse(info) {
     else if (/^needs?$/i.test(r.label)) h.needsRow = r;
     else if (/^extras?$/i.test(r.label)) h.extrasRow = r;
   }
+  // staff rows: everything between the first section header and the count rows that isn't a header
+  const firstSec = info.rows.findIndex(r => sectionOf(r.label));
+  const firstCount = info.rows.findIndex(r => sectionOf(r.label) && isNumRow(r));
+  h.staffRows = info.rows.slice(firstSec, firstCount === -1 ? undefined : firstCount).filter(r => !sectionOf(r.label));
+  h.vacantRows = h.staffRows.filter(r => r.grey || /^vac/i.test(r.label));
   // per-day data
   h.days = info.dayStarts.map((st, d) => {
-    const count = {};
+    const count = {}, recount = { N: 0, D: 0, E: 0 };
+    const tally = text => { for (const rg of parseRanges(text).ranges) typesOf(rg.s, rg.e).forEach(t => recount[t]++); };
+    for (const r of h.staffRows) {
+      if (r.grey || /^vac/i.test(r.label)) continue;
+      const c = cellAt(r, st); if (!c || !c.text) continue;
+      if (/\b(orchard|mistler|heritage|spruce|riverview)\b/i.test(c.text) && !new RegExp('\\b' + name + '\\b', 'i').test(c.text)) continue; // working at another house
+      tally(c.text);
+    }
+    for (const t of TYPES) { const c = h.headerRow[t] && cellAt(h.headerRow[t], st); if (c) tally(c.text); }
     for (const t of TYPES) { const c = h.countRow[t] && cellAt(h.countRow[t], st); count[t] = c && c.text !== '' ? parseFloat(c.text) : null; }
     const tokens = [];
     const addTokens = (row, src) => {
@@ -306,7 +329,8 @@ function parseHouse(info) {
       });
     };
     addTokens(h.needsRow, 'NEEDS'); addTokens(h.extrasRow, 'EXTRAS');
-    return { count, tokens };
+    for (const t of TYPES) if (count[t] == null) count[t] = recount[t];
+    return { count, recount, tokens };
   });
   return h;
 }
@@ -316,7 +340,7 @@ function parseTSS(info) {
   const rows = info.rows.slice((info.dateRowIdx ?? 0) + 2);
   for (let i = 0; i < rows.length; i++) {
     const r = rows[i], lab = r.label;
-    if (!lab || /^home$/i.test(lab) || sectionOf(lab) || isNumRow(r)) continue;
+    if (!lab || /^home$/i.test(lab) || sectionOf(lab) || isNumRow(r) || r.grey) continue;
     let last, first;
     const m = lab.match(/^\s*([A-Za-z'\-]+(?:\s[A-Za-z'\-]+)?)\s*,\s*([A-Za-z'\-]+)/);
     if (m) { last = title(m[1]); first = title(m[2]); }
@@ -404,7 +428,10 @@ async function run() {
       const c = dd.count[t]; if (c == null) return;
       const short = Math.max(0, Math.ceil(h.mins[t] - c));
       const listed = dd.tokens.filter(x => x.type === t && x.src === 'NEEDS').reduce((a, x) => a + x.n, 0);
-      if (short !== listed) flags.push({ house: h.name, day: dayLabel(d), type: TYPE_NAME[t], count: c, min: h.mins[t], short, listed });
+      const rc = dd.recount[t], issues = [];
+      if (Math.abs(rc - c) >= 1) issues.push(`count row says ${fmtNum(c)}, but ${rc} staff are scheduled (grey/vacant rows not counted)`);
+      if (short !== listed) issues.push(`${fmtNum(c)} on vs min ${fmtNum(h.mins[t])} = short ${short}, but NEEDS lists ${listed}`);
+      if (issues.length) flags.push({ house: h.name, day: dayLabel(d), type: TYPE_NAME[t], issues });
     }));
     h.days.forEach((dd, d) => dd.tokens.filter(x => !x.type).forEach(x => warns.push(`${h.name}, ${dayLabel(d)}: couldn't tell which shift the need "${x.base}" is for — skipped.`)));
   }
@@ -536,8 +563,8 @@ function renderResults() {
   copyText = lines.join('\n');
 
   $('flagPanel').classList.toggle('hidden', !flags.length);
-  $('flags').innerHTML = `<tr><th>House</th><th>Day</th><th>Shift</th><th>On / Min</th><th>Short by</th><th>NEEDS lists</th></tr>` +
-    flags.map(f => `<tr><td>${esc(f.house)}</td><td>${esc(f.day)}</td><td>${f.type}</td><td>${fmtNum(f.count)} / ${fmtNum(f.min)}</td><td>${f.short}</td><td>${f.listed}</td></tr>`).join('');
+  $('flags').innerHTML = `<tr><th>House</th><th>Day</th><th>Shift</th><th>What doesn't match</th></tr>` +
+    flags.map(f => `<tr><td>${esc(f.house)}</td><td>${esc(f.day)}</td><td>${f.type}</td><td class="small">${f.issues.map(esc).join('<br>')}</td></tr>`).join('');
 }
 
 /* ---------- writing the updated documents ---------- */
