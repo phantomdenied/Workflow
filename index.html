@@ -1848,6 +1848,7 @@ const APP_VERSION = 'TEST v1.0.1';
     <div class="ppe-legend-item"><span class="ppe-legend-dot" style="background:var(--orange)"></span>Renew soon (10–12 months)</div>
     <div class="ppe-legend-item"><span class="ppe-legend-dot" style="background:var(--red)"></span>Expired (over 1 year)</div>
   </div>
+  <div style="padding:0 14px 14px;"><button class="inv-zip-btn" onclick="ppeCopyList()">&#128203; Copy List</button></div>
   <div id="ppeAuditContainer" style="padding-bottom:40px;"></div>
 </div>
 
@@ -2289,6 +2290,39 @@ function renderPpeAudit(){
     html += `</div>`;
   });
   cont.innerHTML = html || `<div style="text-align:center;padding:48px 20px;color:var(--muted);font-size:0.85rem;">No individuals assigned to houses yet.</div>`;
+}
+
+function ppeLineText(label, stored){
+  if(!stored) return label+' none on file';
+  const exp = auditExpiryDate(stored);
+  const st = auditDateStatus(stored);
+  const given = fmtDateSlash(stored);
+  if(st.expired) return label+' EXPIRED '+auditFmtDateDisp(exp)+' (given '+given+')';
+  return label+' '+given+' (expires '+auditFmtDateDisp(exp)+(st.cls==='warn'?' - renew soon':'')+')';
+}
+
+function ppeCopyList(){
+  const lines = ['PEP/MMA DATES - '+today(), ''];
+  S.houses.forEach(h=>{
+    const indivs = S.individuals.filter(i=>i.houseId===h.id);
+    if(indivs.length===0) return;
+    lines.push(h.name+(h.closed?' (Closed)':''));
+    indivs.forEach(ind=>{
+      lines.push('  '+ind.name+' - '+ppeLineText('PEP', ind.pepDate)+' | '+ppeLineText('MMA', ind.mmaDate));
+    });
+    lines.push('');
+  });
+  const text = lines.join('\n').trim();
+  if(lines.length<=2){ toast('No individuals to list'); return; }
+  const fallback = ()=>{
+    const ta=document.createElement('textarea'); ta.value=text; ta.style.cssText='position:fixed;opacity:0;top:0;left:0;';
+    document.body.appendChild(ta); ta.focus(); ta.select();
+    let ok=false; try{ ok=document.execCommand('copy'); }catch(e){}
+    ta.remove(); toast(ok?'✓ List copied':'Could not copy - try again');
+  };
+  if(navigator.clipboard && navigator.clipboard.writeText){
+    navigator.clipboard.writeText(text).then(()=>toast('✓ List copied'), fallback);
+  } else fallback();
 }
 
 function ppeDateEdit(indivId, field, value){
