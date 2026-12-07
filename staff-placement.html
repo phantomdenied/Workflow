@@ -519,7 +519,8 @@ async function run() {
   const prevEmpty = (h, d, t) => { const p = prevOf(d, t); if (!p) return false; const c = h.days[p[0]].count[p[1]]; return c != null && c <= 0; };
   const allowed = (s, h) => !(h.sex && s.sex && h.sex !== s.sex) && !s.no.has(h.key);
   const anyNeed = (s, d, t) => houses.some(h => allowed(s, h) && (remaining(h, d, t, 'reg') > 0 || remaining(h, d, t, 'ext') > 0));
-  for (const phase of ['reg', 'ext']) {
+  // bumps are a last resort: first place everything that can go direct, then let leftovers bump
+  for (const [allowBump, phase] of [[false, 'reg'], [false, 'ext'], [true, 'reg'], [true, 'ext']]) {
     for (let guard = 0; guard < 1000; guard++) {
       let best = null;
       for (const s of staff) s.days.forEach((dd, d) => dd.segs.forEach((seg, k) => {
@@ -528,7 +529,7 @@ async function run() {
         for (const h of houses) {
           if (remaining(h, d, seg.type, phase) < 1) continue;
           if (allowed(s, h)) cands.push({ h, via: null });
-          else { const X = bumpVia(h, d, seg.type, []); if (X && allowed(s, X)) cands.push({ h, via: X }); }
+          else if (allowBump) { const X = bumpVia(h, d, seg.type, []); if (X && allowed(s, X)) cands.push({ h, via: X }); }
         }
         let note = '';
         if (dd.long && k > 0) {
@@ -554,7 +555,7 @@ async function run() {
         if (surplus(A, d, t) < 1) return;
         for (const h of houses) {
           if (h === A || remaining(h, d, t, phase) < 1) continue;
-          const via = sexOk(A.sex, h) ? null : bumpVia(h, d, t, [A]);
+          const via = sexOk(A.sex, h) ? null : allowBump ? bumpVia(h, d, t, [A]) : null;
           if (!sexOk(A.sex, h) && !via) continue;
           const rem = remaining(h, d, t, phase), cnt = h.days[d].count[t] ?? 0, min = h.mins?.[t] || 1, pe = prevEmpty(h, d, t);
           const key = [cnt <= 0 ? 2 : pe ? 1 : 0, rem, -(cnt / min), via ? 0 : 1, 0, 0];
