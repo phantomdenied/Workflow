@@ -841,8 +841,7 @@ async function fillMasterDates(buf, start) {
 }
 async function saveWeek() {
   const dir = state.weekDir; if (!dir) return;
-  let perm = await dir.queryPermission({ mode: 'readwrite' });
-  if (perm !== 'granted') perm = await dir.requestPermission({ mode: 'readwrite' });
+  const perm = await dir.requestPermission({ mode: 'readwrite' }); // must come first, straight from the click
   if (perm !== 'granted') { alert('Saving needs permission to edit the folder.'); return; }
   const docs = (await buildDocs()).filter(d => d.changed);
   if (!docs.length) { alert('Nothing to save — no schedules changed.'); return; }
@@ -857,15 +856,16 @@ async function saveWeek() {
 }
 $('saveWeek').onclick = () => saveWeek().catch(e => alert("Couldn't save: " + e.message));
 let driveRoot = null, driveWeeks = [];
+if (window.showDirectoryPicker) getRoot().then(h => { if (h && !driveRoot) driveRoot = h; }).catch(() => {}); // remembered folder, ready before the click
 async function connectDrive(forcePick) {
   if (!window.showDirectoryPicker) { $('driveNote').textContent = 'Loading from a folder needs Chrome or Edge on a computer — drag and drop still works.'; return false; }
-  if (!forcePick && !driveRoot) driveRoot = await getRoot();
+  // The browser only opens a folder picker or permission prompt straight from a click,
+  // so nothing that waits (or an alert) may come before those calls.
   if (driveRoot && !forcePick) {
-    let perm = await driveRoot.queryPermission({ mode: 'read' });
-    if (perm !== 'granted') perm = await driveRoot.requestPermission({ mode: 'read' });
-    if (perm !== 'granted') return false;
+    const perm = await driveRoot.requestPermission({ mode: 'read' });
+    if (perm !== 'granted') { $('driveNote').textContent = 'The page needs permission to read the Schedules folder. Click the button again and choose Allow.'; return false; }
   } else {
-    alert('Choose your Schedules folder (the one with the dated week folders, e.g. G: › TAC › Area_3_Team_2 › Schedules). You only need to do this once.');
+    $('driveNote').textContent = 'Choose your Schedules folder (G: › TAC › Area_3_Team_2 › Schedules). You only need to do this once.';
     driveRoot = await window.showDirectoryPicker({ id: 'tss-schedules', mode: 'read' });
     await saveRoot(driveRoot);
   }
