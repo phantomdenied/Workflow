@@ -98,6 +98,7 @@ select{font:inherit;padding:3px 6px;border-radius:6px;border:1px solid var(--lin
     <div class="row" style="justify-content:space-between">
       <h2 style="margin:0">Placements</h2>
       <div class="row no-print">
+        <button class="primary hidden" id="saveWeek">Save to week folder</button>
         <button class="primary" id="dlAll">Download updated schedules (.zip)</button>
         <button id="copyText">Copy as text</button>
         <button id="resetChoices">Reset choices</button>
@@ -649,6 +650,8 @@ function renderRoster(staff, houses) {
 
 let copyText = '';
 function renderResults() {
+  $('saveWeek').classList.toggle('hidden', !state.weekDir);
+  if (state.weekDir) $('saveWeek').textContent = `Save to ${state.zipName} folder`;
   const { houses, staff, placements, flags, dayLabel, nDays } = state.result;
   $('resultPanel').classList.remove('hidden');
   const newP = placements.filter(p => !p.pre);
@@ -721,7 +724,7 @@ async function buildDocs() {
   const { houses, placements, tssInfo } = state.result;
   // re-read fresh copies so repeated downloads don't double-write
   const fresh = {};
-  for (const d of state.originals) fresh[d.name] = await readDoc(d.name, d.buf.slice(0));
+  for (const d of state.originals) { fresh[d.name] = await readDoc(d.name, d.buf.slice(0)); fresh[d.name].base = new XMLSerializer().serializeToString(fresh[d.name].doc); }
   const map = new Map(houses.map(h => [h, parseHouse(fresh[h.info.name], state.result.houseNames)]));
   const tss = tssInfo ? fresh[tssInfo.name] : null;
   const tssStaff = tss ? parseTSS(tss) : [];
@@ -771,8 +774,9 @@ async function buildDocs() {
   const out = [];
   for (const d of state.originals) {
     const info = fresh[d.name];
-    info.zip.file('word/document.xml', new XMLSerializer().serializeToString(info.doc));
-    out.push({ name: d.name, blob: await info.zip.generateAsync({ type: 'blob', mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' }) });
+    const xml = new XMLSerializer().serializeToString(info.doc);
+    info.zip.file('word/document.xml', xml);
+    out.push({ name: d.name, changed: xml !== info.base || state.newNames?.has(d.name), blob: await info.zip.generateAsync({ type: 'blob', mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' }) });
   }
   return out;
 }
@@ -811,6 +815,47 @@ async function filesIn(dir) {
     if (h.kind === 'file' && /\.(docx|zip)$/i.test(name) && !/^~\$/.test(name)) out.push(await h.getFile());
   return out;
 }
+async function findMasterTSS(root) {
+  const isMaster = n => /^blank\b.*\btss\b.*\.docx$/i.test(n);
+  for await (const [name, h] of root.entries()) if (h.kind === 'file' && isMaster(name)) return h;
+  for await (const [name, h] of root.entries())
+    if (h.kind === 'directory' && /master/i.test(name)) for await (const [n2, h2] of h.entries()) if (h2.kind === 'file' && isMaster(n2)) return h2;
+  return null;
+}
+// Write the week's dates (MM-DD-YY) into the blank master's DATE row
+async function fillMasterDates(buf, start) {
+  const zip = await JSZip.loadAsync(buf);
+  const doc = new DOMParser().parseFromString(await zip.file('word/document.xml').async('string'), 'application/xml');
+  const tbl = doc.getElementsByTagNameNS(W, 'tbl')[0]; if (!tbl) return buf;
+  const rows = kids(tbl, 'tr');
+  const i = rows.findIndex(tr => /^date/i.test(cellText(kids(tr, 'tc')[0] || { childNodes: [] })));
+  if (i < 0) return buf;
+  const dcells = kids(rows[i], 'tc').slice(1, 8);
+  const p2 = n => String(n).padStart(2, '0');
+  dcells.forEach((tc, k) => {
+    const dt = new Date(start); dt.setDate(dt.getDate() + k);
+    setLines(tc, [`${p2(dt.getMonth() + 1)}-${p2(dt.getDate())}-${p2(dt.getFullYear() % 100)}`]);
+  });
+  zip.file('word/document.xml', new XMLSerializer().serializeToString(doc));
+  return zip.generateAsync({ type: 'arraybuffer' });
+}
+async function saveWeek() {
+  const dir = state.weekDir; if (!dir) return;
+  let perm = await dir.queryPermission({ mode: 'readwrite' });
+  if (perm !== 'granted') perm = await dir.requestPermission({ mode: 'readwrite' });
+  if (perm !== 'granted') { alert('Saving needs permission to edit the folder.'); return; }
+  const docs = (await buildDocs()).filter(d => d.changed);
+  if (!docs.length) { alert('Nothing to save — no schedules changed.'); return; }
+  const replacing = docs.filter(d => !state.newNames?.has(d.name)).map(d => d.name), adding = docs.filter(d => state.newNames?.has(d.name)).map(d => d.name);
+  if (!confirm(`Save to the ${state.zipName} folder?\n\n` + (replacing.length ? `Replace (with only the ticked moves added):\n  ${replacing.join('\n  ')}\n\n` : '') + (adding.length ? `Add:\n  ${adding.join('\n  ')}\n\n` : '') + 'Close these files in Word first.')) return;
+  const failed = [];
+  for (const d of docs) {
+    try { const fh = await dir.getFileHandle(d.name, { create: true }); const wr = await fh.createWritable(); await wr.write(d.blob); await wr.close(); }
+    catch (e) { failed.push(`${d.name}: ${e.name === 'NoModificationAllowedError' || /lock|in use/i.test(e.message) ? 'file is open — close it in Word and save again' : e.message}`); }
+  }
+  alert(failed.length ? `Saved ${docs.length - failed.length} of ${docs.length}. Not saved:\n` + failed.join('\n') : `Saved ${docs.length} file${docs.length > 1 ? 's' : ''} to ${state.zipName}.`);
+}
+$('saveWeek').onclick = () => saveWeek().catch(e => alert("Couldn't save: " + e.message));
 let driveRoot = null, driveWeeks = [];
 async function connectDrive(forcePick) {
   if (!window.showDirectoryPicker) { $('driveNote').textContent = 'Loading from a folder needs Chrome or Edge on a computer — drag and drop still works.'; return false; }
@@ -840,8 +885,19 @@ async function loadWeek() {
   let files = await filesIn(w.h);
   if (!files.length) for await (const [, h] of w.h.entries()) if (h.kind === 'directory') files.push(...await filesIn(h)); // schedules kept one folder down
   if (!files.length) { $('driveNote').textContent = `No Word files found in ${w.name}.`; return; }
-  $('driveNote').textContent = `${w.name}: ${files.length} file${files.length > 1 ? 's' : ''}`;
-  state = null; await loadFiles(files, w.name);
+  const newNames = new Set();
+  // no TSS schedule in the week folder yet: start from the blank master and date it
+  if (!files.some(f => /\btss\b/i.test(f.name))) {
+    const master = await findMasterTSS(driveRoot);
+    if (master) {
+      const mf = await master.getFile();
+      const name = mf.name.replace(/^blank\s*/i, w.name + ' ');
+      files.push(new File([await fillMasterDates(await mf.arrayBuffer(), w.date)], name));
+      newNames.add(name);
+    }
+  }
+  $('driveNote').textContent = `${w.name}: ${files.length} file${files.length > 1 ? 's' : ''}${newNames.size ? ` (TSS schedule started from ${[...newNames][0].replace(w.name + ' ', 'BLANK ')})` : ''}`;
+  state = { zipName: w.name, weekDir: w.h, newNames }; await loadFiles(files, w.name);
 }
 $('loadWeek').onclick = async () => {
   try {
