@@ -204,6 +204,15 @@ function fmtMin(min) {
   let h = Math.floor(min / 60); const m = min % 60, ap = h >= 12 ? 'p' : 'a'; h = h % 12 || 12;
   return h + (m ? ':' + String(m).padStart(2, '0') : '') + ap;
 }
+// initials after a needed time (e.g. "4-12 JD") = a VOT already covers that shift
+function votOf(base) {
+  const m = String(base).match(/^\s*\d{1,2}(?::?\d{2})?\s*(?:am|pm|a|p)?\s*[-–]\s*\d{1,2}(?::?\d{2})?\s*(?:am|pm|a|p)?\b(.*)$/i);
+  if (!m) return null;
+  const rest = m[1].replace(/[()\-–:,]/g, ' ').trim();
+  if (!/^(?:[A-Za-z]\.?\s?){2,3}$/.test(rest)) return null;
+  if (/^(apc|am|pm|dr|ot|eve|day|nts?)$/i.test(rest.replace(/[.\s]/g, ''))) return null;
+  return rest.replace(/\s+/g, '').toUpperCase();
+}
 function needType(base) {
   const r = parseRanges(base).ranges[0];
   if (r) return typesOf(r.s, r.e)[0] || null;
@@ -381,7 +390,8 @@ function parseHouse(info, allNames = []) {
         const base = m[1].trim(), n = m[2] ? +m[2] : 1;
         const type = needType(base);
         const extra = /program|clinic|appt|outing|extra|dr\b|doctor/i.test(base);
-        tokens.push({ src, base, n, orig: n, type, extra });
+        const vot = src === 'NEEDS' ? votOf(base) : null;
+        tokens.push({ src, base, n, orig: n, type, extra, vot });
       });
     };
     addTokens(h.needsRow, 'NEEDS'); addTokens(h.extrasRow, 'EXTRAS');
@@ -542,7 +552,8 @@ async function run() {
 
   // ---- greedy placement: biggest remaining shortage first; plain shift needs, then program/clinic/extras
   const SHIFT_LABEL = { N: '12-8', D: '8-4', E: '4-12' };
-  const remaining = (h, d, t, phase) => h.days[d].tokens.filter(x => x.src === 'NEEDS' && x.type === t && x.extra === (phase === 'ext')).reduce((a, x) => a + x.n, 0);
+  const phaseOf = x => x.vot ? 'vot' : x.extra ? 'ext' : 'reg';
+  const remaining = (h, d, t, phase) => h.days[d].tokens.filter(x => x.src === 'NEEDS' && x.type === t && phaseOf(x) === phase).reduce((a, x) => a + x.n, 0);
   // extra house staff: own staff on the shift above the house's minimum (and above its own program/clinic needs)
   const movedOut = {};
   const surplus = (A, d, t) => {
@@ -572,7 +583,7 @@ async function run() {
     if (f) { const fo = opts.filter(o => o.h.key === f); if (fo.length) pool = fo.map(o => ({ ...o, key: [9, ...o.key.slice(1)] })); }
     for (const o of pool) if (!best || cmp(o.key, best.key) > 0) best = { ...base, ...o, unitId, opts, forced: pool !== opts };
   };
-  for (const [allowBump, phase] of [[false, 'reg'], [false, 'ext'], [true, 'reg'], [true, 'ext']]) {
+  for (const [allowBump, phase] of [[false, 'reg'], [false, 'ext'], [true, 'reg'], [true, 'ext'], [false, 'vot']] /* VOT-covered shifts only once nothing else is left */) {
     for (let guard = 0; guard < 1000; guard++) {
       best = null;
       for (const s of staff) s.days.forEach((dd, d) => dd.segs.forEach((seg, k) => {
@@ -624,7 +635,7 @@ async function run() {
       const alts = opts.filter(o => o.h !== h && ((o.tier === top[0] && o.rem === top[1]) || (o.tier === best.tier && o.rem === rem) || (forced && o.tier === top[0])))
         .map(o => ({ key: o.h.key, name: o.h.name, via: o.via?.name || null, cnt: o.cnt, min: o.min, rem: o.rem, prio: o.tier >= 1 }));
       let { note } = best;
-      const tok = h.days[d].tokens.find(x => x.src === 'NEEDS' && x.type === seg.type && x.extra === (phase === 'ext') && x.n > 0);
+      const tok = h.days[d].tokens.find(x => x.src === 'NEEDS' && x.type === seg.type && phaseOf(x) === phase && x.n > 0);
       tok.n--;
       h.days[d].count[seg.type] = cnt + 1;
       if (kind === 'tss') seg.at = via || h;
@@ -639,12 +650,15 @@ async function run() {
         const src = kind === 'tss' ? s.name : from.name;
         note = (note ? note + '. ' : '') + `Bump: ${src} can't go to ${h.name} directly${h.sex ? ` (${h.sex === 'F' ? 'female' : 'male'} only)` : ''}, so ${kind === 'tss' ? s.name + ' works at ' + via.name : from.name + ' sends ' + SHIFT_LABEL[seg.type] + ' to ' + via.name} and ${via.name} sends ${SHIFT_LABEL[seg.type]} to ${h.name}`;
       }
-      const why = phase === 'reg'
+      const why = phase === 'vot'
+        ? `${h.name} "${tok.base}" is covered by a VOT (${tok.vot}); nothing else open on this shift, so this can replace the VOT`
+        : phase === 'reg'
         ? `${h.name} ${TYPE_NAME[seg.type].toLowerCase()}: ${fmtNum(cnt)} on vs min ${fmtNum(min)}, ${rem} still needed`
         : `${h.name} extra need: "${tok.base}"`;
-      const pr = pe ? prevOf(d, seg.type) : null;
-      const prio = cnt <= 0 ? 'PRIORITY — nobody on this shift. ' : pr ? `PRIORITY — no staff on the previous shift (${dayLabel(pr[0])} ${TYPE_NAME[pr[1]].toLowerCase()}). ` : '';
-      placements.push({ unitId, alts, forced, kind, from, via, s, who: kind === 'tss' ? s.name : `${SHIFT_LABEL[seg.type]} from ${from.name}`, d, seg, h, phase, tok, prio: !!pe || cnt <= 0, why: prio + (note ? `${why}. ${note}.` : why) });
+      const pr = pe && phase !== 'vot' ? prevOf(d, seg.type) : null;
+      const isPrio = phase !== 'vot' && (!!pe || cnt <= 0);
+      const prio = !isPrio ? '' : cnt <= 0 ? 'PRIORITY — nobody on this shift. ' : pr ? `PRIORITY — no staff on the previous shift (${dayLabel(pr[0])} ${TYPE_NAME[pr[1]].toLowerCase()}). ` : '';
+      placements.push({ unitId, alts, forced, kind, from, via, s, who: kind === 'tss' ? s.name : `${SHIFT_LABEL[seg.type]} from ${from.name}`, d, seg, h, phase, tok, prio: isPrio, why: prio + (note ? `${why}. ${note}.` : why) });
     }
   }
   function cmp(a, b) { for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return a[i] - b[i]; return 0; }
@@ -690,7 +704,7 @@ function renderResults() {
   const { houses, staff, placements, flags, dayLabel, nDays } = state.result;
   $('resultPanel').classList.remove('hidden');
   const newP = placements.filter(p => !p.pre);
-  const openCount = houses.reduce((a, h) => a + h.days.reduce((b, dd) => b + dd.tokens.filter(t => t.type && t.src === 'NEEDS').reduce((c, t) => c + t.n, 0), 0), 0);
+  const openCount = houses.reduce((a, h) => a + h.days.reduce((b, dd) => b + dd.tokens.filter(t => t.type && t.src === 'NEEDS' && !t.vot).reduce((c, t) => c + t.n, 0), 0), 0);
   const unused = [];
   staff.forEach(s => s.days.forEach((dd, d) => dd.segs.forEach(g => { if (!g.at) unused.push({ s, d, g }); })));
   $('stats').innerHTML = `<div class="stat"><b>${newP.length}</b>new placements</div>
@@ -712,7 +726,7 @@ function renderResults() {
       const box = p.pre ? '' : `<input type="checkbox" data-unit="${esc(p.unitId)}"${p.off ? '' : ' checked'}> `;
       const altHtml = !p.pre && p.alts?.length ? `<div class="alts"><span>Just as needed:</span>${p.alts.map(a => `<label><input type="checkbox" data-unit="${esc(p.unitId)}" data-alt="${esc(a.key)}">${esc(a.name)} ${TYPE_NAME[p.seg.type].toLowerCase()} (${fmtNum(a.cnt)} on vs min ${fmtNum(a.min)}, ${a.rem} needed${a.via ? ', bump via ' + esc(a.via) : ''}${a.prio ? ', priority' : ''})</label>`).join('')}</div>` : '';
       html += `<div class="pl${p.pre ? ' pre' : ''}${p.off ? ' off' : ''}"><span class="who"><label>${box}${esc(p.who)}</label></span><span class="muted">→</span>
-        <span>${esc(p.h.name)}${p.kind === 'redeployed' ? '<span class="tag">already redeployed</span>' : p.pre ? '<span class="tag">already on schedule</span>' : p.phase === 'ext' ? '<span class="tag">program/clinic</span>' : ''}${p.kind === 'extra' ? '<span class="tag">redeployment</span>' : ''}${p.via ? `<span class="tag">bump via ${esc(p.via.name)}</span>` : ''}${p.prio ? '<span class="tag" style="color:var(--bad)">priority</span>' : ''}</span>
+        <span>${esc(p.h.name)}${p.kind === 'redeployed' ? '<span class="tag">already redeployed</span>' : p.pre ? '<span class="tag">already on schedule</span>' : p.phase === 'ext' ? '<span class="tag">program/clinic</span>' : p.phase === 'vot' ? `<span class="tag">replaces VOT ${esc(p.tok?.vot || '')}</span>` : ''}${p.kind === 'extra' ? '<span class="tag">redeployment</span>' : ''}${p.via ? `<span class="tag">bump via ${esc(p.via.name)}</span>` : ''}${p.prio ? '<span class="tag" style="color:var(--bad)">priority</span>' : ''}</span>
         <span class="when">${TYPE_NAME[p.seg.type]} · ${esc(p.seg.label)}</span><span class="why">${p.off ? 'Not approved — tick to put it back.' : esc((p.forced ? 'Your choice. ' : '') + p.why)}</span>${altHtml}</div>`;
       if (p.off) continue;
       lines.push(`  ${p.who} -> ${p.h.name}${p.kind === 'tss' || p.pre && p.kind !== 'redeployed' ? '  ' + p.seg.label : ''}${p.via ? ' (bump via ' + p.via.name + ')' : ''}${p.kind === 'redeployed' ? ' (already redeployed)' : p.pre ? ' (already on schedule)' : ''}`);
@@ -725,7 +739,7 @@ function renderResults() {
   // open needs
   let open = '';
   const openRows = [];
-  houses.forEach(h => h.days.forEach((dd, d) => dd.tokens.filter(t => t.n > 0 && t.type && t.src === 'NEEDS').forEach(t => openRows.push({ h, d, t }))));
+  houses.forEach(h => h.days.forEach((dd, d) => dd.tokens.filter(t => t.n > 0 && t.type && t.src === 'NEEDS' && !t.vot).forEach(t => openRows.push({ h, d, t }))));
   if (openRows.length) {
     openRows.sort((a, b) => a.d - b.d || a.h.name.localeCompare(b.h.name));
     open = `<h3>Still open</h3><div class="table-wrap"><table><tr><th>Day</th><th>House</th><th>Need</th><th>Why not filled</th></tr>` +
