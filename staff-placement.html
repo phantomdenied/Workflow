@@ -101,6 +101,14 @@ select{font:inherit;padding:3px 6px;border-radius:6px;border:1px solid var(--lin
     <div class="table-wrap"><table id="roster"></table></div>
   </section>
 
+  <section class="panel hidden" id="flagPanel">
+    <h2>Check these</h2>
+    <p class="small muted" style="margin-top:0">Sort these out first: each choice re-works the placements below straight away, and what changed is listed here. Before any TSS placement: shifts where the count row doesn't match the staff actually scheduled (grey rows are vacant and not counted), or where Mins and the count row don't match NEEDS.</p>
+    <div id="fixNote" class="small muted"></div>
+    <div id="rework"></div>
+    <div class="table-wrap"><table id="flags"></table></div>
+  </section>
+
   <section class="panel hidden" id="resultPanel">
     <div class="row" style="justify-content:space-between">
       <h2 style="margin:0">Placements</h2>
@@ -115,13 +123,6 @@ select{font:inherit;padding:3px 6px;border-radius:6px;border:1px solid var(--lin
     <div id="placements"></div>
     <div id="openNeeds"></div>
     <div id="unused"></div>
-  </section>
-
-  <section class="panel hidden" id="flagPanel">
-    <h2>Check these</h2>
-    <p class="small muted" style="margin-top:0">Before any TSS placement: shifts where the count row doesn't match the staff actually scheduled (grey rows are vacant and not counted), or where Mins and the count row don't match NEEDS.</p>
-    <div id="fixNote" class="small muted"></div>
-    <div class="table-wrap"><table id="flags"></table></div>
   </section>
 
   <section class="panel hidden" id="previewPanel">
@@ -469,6 +470,7 @@ async function loadFiles(fileList, setName) {
   if (tracking) state.trackingPdf = tracking;
   if (blankTss) { state.masterTss = blankTss.buf; if (!docs.some(d => /\btss\b/i.test(d.name))) docs.push(blankTss); }
   state.originals = docs;
+  $('rework').innerHTML = '';
   run();
 }
 
@@ -801,10 +803,21 @@ document.addEventListener('click', ev => {
     const fx = (state.fixes ||= {})[b.dataset.fix] ||= {};
     if (b.dataset.act === 'keep') fx[b.dataset.kind === 'count' ? 'keepCount' : 'keepNeeds'] = true;
     else fx[b.dataset.kind] = +b.dataset.to;
-    run(); return;
+    reworkAndShow(); return;
   }
-  if (ev.target.id === 'undoFixes') { state.fixes = {}; run(); }
+  if (ev.target.id === 'undoFixes') { state.fixes = {}; reworkAndShow(); }
 });
+// re-run the plan and list which moves changed because of a fix
+async function reworkAndShow() {
+  const snap = r => new Map((r?.placements || []).filter(p => !p.pre).map(p => [`${p.who}|${p.d}|${p.seg.type}`, p]));
+  const dl = state.result.dayLabel, before = snap(state.result);
+  await run();
+  const after = snap(state.result), lines = [];
+  const desc = p => `${p.h.name}${p.via ? ' (bump via ' + p.via.name + ')' : ''}`;
+  for (const [k, p] of after) { const o = before.get(k); if (!o) lines.push(`<b>New:</b> ${esc(p.who)}, ${esc(dl(p.d))} ${TYPE_NAME[p.seg.type].toLowerCase()} → ${esc(desc(p))}`); else if (desc(o) !== desc(p)) lines.push(`<b>Moved:</b> ${esc(p.who)}, ${esc(dl(p.d))} ${TYPE_NAME[p.seg.type].toLowerCase()} → ${esc(desc(p))} (was ${esc(desc(o))})`); }
+  for (const [k, o] of before) if (!after.has(k)) lines.push(`<b>Dropped:</b> ${esc(o.who)}, ${esc(dl(o.d))} ${TYPE_NAME[o.seg.type].toLowerCase()} at ${esc(desc(o))} — no longer needed`);
+  $('rework').innerHTML = `<div class="warn" style="margin-top:8px">${lines.length ? 'Placements re-worked:<br>' + lines.join('<br>') : 'Placements re-worked — no moves changed.'}</div>`;
+}
 let previewSeq = 0;
 async function renderPreview() {
   const seq = ++previewSeq, el = $('tssPreview');
