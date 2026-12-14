@@ -53,6 +53,12 @@ select{font:inherit;padding:3px 6px;border-radius:6px;border:1px solid var(--lin
 .pl .who{font-weight:600}
 .pl .why{grid-column:1 / -1;font-size:12.5px;color:var(--muted)}
 .pl.pre{opacity:.75}
+.pl.off .who, .pl.off > span{opacity:.55;text-decoration:line-through}
+.pl.off .why{text-decoration:none;opacity:1}
+.pl .who label{display:inline-flex;gap:6px;align-items:baseline;cursor:pointer}
+.pl input[type=checkbox]{width:16px;height:16px;accent-color:var(--accent)}
+.alts{grid-column:1 / -1;font-size:12.5px;color:var(--muted);display:flex;flex-wrap:wrap;gap:4px 14px;padding-left:22px}
+.alts label{display:inline-flex;gap:5px;align-items:center;cursor:pointer;color:var(--ink)}
 @media (max-width:600px){.pl{grid-template-columns:1fr 18px 1fr}.pl .when{grid-column:1 / -1}}
 .tag{display:inline-block;font-size:11.5px;padding:1px 7px;border-radius:10px;background:var(--pill);margin-left:4px;color:var(--ink)}
 .open{color:var(--bad)}
@@ -88,6 +94,7 @@ select{font:inherit;padding:3px 6px;border-radius:6px;border:1px solid var(--lin
       <div class="row no-print">
         <button class="primary" id="dlAll">Download updated schedules (.zip)</button>
         <button id="copyText">Copy as text</button>
+        <button id="resetChoices">Reset choices</button>
       </div>
     </div>
     <div class="stats" id="stats" style="margin-top:12px"></div>
@@ -523,9 +530,20 @@ async function run() {
   const allowed = (s, h) => !(h.sex && s.sex && h.sex !== s.sex) && !s.no.has(h.key);
   const anyNeed = (s, d, t) => houses.some(h => allowed(s, h) && (remaining(h, d, t, 'reg') > 0 || remaining(h, d, t, 'ext') > 0));
   // bumps are a last resort: first place everything that can go direct, then let leftovers bump
+  // your approval choices: unticked moves are skipped, a ticked alternative forces that house
+  const dec = state.decisions || (state.decisions = { skip: new Set(), force: new Map(), last: new Map() });
+  let best = null;
+  const consider = (unitId, opts, base) => {
+    if (dec.skip.has(unitId) || !opts.length) return;
+    opts.forEach(o => { o.tier = o.key[0]; });
+    let pool = opts;
+    const f = dec.force.get(unitId);
+    if (f) { const fo = opts.filter(o => o.h.key === f); if (fo.length) pool = fo.map(o => ({ ...o, key: [9, ...o.key.slice(1)] })); }
+    for (const o of pool) if (!best || cmp(o.key, best.key) > 0) best = { ...base, ...o, unitId, opts, forced: pool !== opts };
+  };
   for (const [allowBump, phase] of [[false, 'reg'], [false, 'ext'], [true, 'reg'], [true, 'ext']]) {
     for (let guard = 0; guard < 1000; guard++) {
-      let best = null;
+      best = null;
       for (const s of staff) s.days.forEach((dd, d) => dd.segs.forEach((seg, k) => {
         if (seg.at) return;
         let cands = [];
@@ -544,30 +562,36 @@ async function run() {
             else note = `16-hr shift: ${A.name}'s ${TYPE_NAME[seg.type].toLowerCase()} is already covered, so the second half moves`;
           }
         }
-        for (const { h, via } of cands) {
+        const opts = cands.map(({ h, via }) => {
           const rem = remaining(h, d, seg.type, phase);
           const cnt = h.days[d].count[seg.type] ?? 0, min = h.mins?.[seg.type] || 1;
           const pe = prevEmpty(h, d, seg.type);
           const at = via || h;
           // the second half of a double keeps first claim on the house it's already at
           const key = [stay ? 3 : cnt <= 0 ? 2 : pe ? 1 : 0, rem, -(cnt / min), via ? 0 : 1, 1, s.homeKey && at.key.startsWith(s.homeKey) ? 1 : 0];
-          if (!best || cmp(key, best.key) > 0) best = { key, kind: 'tss', s, d, seg, h, via, rem, cnt, min, note, pe };
-        }
+          return { key, h, via, rem, cnt, min, pe };
+        });
+        consider(`t|${s.key}|${seg.day}|${seg.type}`, opts, { kind: 'tss', s, d, seg, note });
       }));
       // extra staff at one house can cover another house's need on the same shift
       for (const A of houses) A.days.forEach((dd, d) => TYPES.forEach(t => {
         if (surplus(A, d, t) < 1) return;
+        const opts = [];
         for (const h of houses) {
           if (h === A || remaining(h, d, t, phase) < 1) continue;
           const via = sexOk(A.sex, h) ? null : allowBump ? bumpVia(h, d, t, [A]) : null;
           if (!sexOk(A.sex, h) && !via) continue;
           const rem = remaining(h, d, t, phase), cnt = h.days[d].count[t] ?? 0, min = h.mins?.[t] || 1, pe = prevEmpty(h, d, t);
-          const key = [cnt <= 0 ? 2 : pe ? 1 : 0, rem, -(cnt / min), via ? 0 : 1, 0, 0];
-          if (!best || cmp(key, best.key) > 0) best = { key, kind: 'extra', d, seg: { type: t, label: SHIFT_LABEL[t], s: TYPE_WIN[t][0] }, h, via, from: A, rem, cnt, min, note: '', pe };
+          opts.push({ key: [cnt <= 0 ? 2 : pe ? 1 : 0, rem, -(cnt / min), via ? 0 : 1, 0, 0], h, via, rem, cnt, min, pe });
         }
+        consider(`x|${A.key}|${d}|${t}|${movedOut[A.key + d + t] || 0}`, opts, { kind: 'extra', d, seg: { type: t, label: SHIFT_LABEL[t], s: TYPE_WIN[t][0] }, from: A, note: '' });
       }));
       if (!best) break;
-      const { s, d, seg, h, rem, cnt, min, pe, kind, from, via } = best;
+      const { s, d, seg, h, rem, cnt, min, pe, kind, from, via, unitId, opts, forced } = best;
+      // alternatives: other houses in the same priority tier with the same number still needed
+      const top = opts.reduce((m, o) => cmp([o.tier, o.rem], m) > 0 ? [o.tier, o.rem] : m, [-1, -1]);
+      const alts = opts.filter(o => o.h !== h && ((o.tier === top[0] && o.rem === top[1]) || (o.tier === best.tier && o.rem === rem) || (forced && o.tier === top[0])))
+        .map(o => ({ key: o.h.key, name: o.h.name, via: o.via?.name || null, cnt: o.cnt, min: o.min, rem: o.rem, prio: o.tier >= 1 }));
       let { note } = best;
       const tok = h.days[d].tokens.find(x => x.src === 'NEEDS' && x.type === seg.type && x.extra === (phase === 'ext') && x.n > 0);
       tok.n--;
@@ -589,7 +613,7 @@ async function run() {
         : `${h.name} extra need: "${tok.base}"`;
       const pr = pe ? prevOf(d, seg.type) : null;
       const prio = cnt <= 0 ? 'PRIORITY — nobody on this shift. ' : pr ? `PRIORITY — no staff on the previous shift (${dayLabel(pr[0])} ${TYPE_NAME[pr[1]].toLowerCase()}). ` : '';
-      placements.push({ kind, from, via, s, who: kind === 'tss' ? s.name : `${SHIFT_LABEL[seg.type]} from ${from.name}`, d, seg, h, phase, tok, prio: !!pe || cnt <= 0, why: prio + (note ? `${why}. ${note}.` : why) });
+      placements.push({ unitId, alts, forced, kind, from, via, s, who: kind === 'tss' ? s.name : `${SHIFT_LABEL[seg.type]} from ${from.name}`, d, seg, h, phase, tok, prio: !!pe || cnt <= 0, why: prio + (note ? `${why}. ${note}.` : why) });
     }
   }
   function cmp(a, b) { for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return a[i] - b[i]; return 0; }
@@ -633,19 +657,24 @@ function renderResults() {
   const lines = [];
   let html = '';
   for (let d = 0; d < nDays; d++) {
-    const list = placements.filter(p => p.d === d).sort((a, b) => a.seg.s - b.seg.s);
+    const skipped = [...state.decisions.skip].map(id => state.decisions.last.get(id)).filter(x => x && x.d === d).map(x => ({ ...x, off: true }));
+    const list = [...placements.filter(p => p.d === d), ...skipped].sort((a, b) => a.seg.s - b.seg.s);
     if (!list.length) continue;
     html += `<div class="day"><h3>${esc(dayLabel(d))}</h3>`;
     lines.push(dayLabel(d).toUpperCase());
     for (const p of list) {
-      html += `<div class="pl${p.pre ? ' pre' : ''}"><span class="who">${esc(p.who)}</span><span class="muted">→</span>
+      const box = p.pre ? '' : `<input type="checkbox" data-unit="${esc(p.unitId)}"${p.off ? '' : ' checked'}> `;
+      const altHtml = !p.pre && p.alts?.length ? `<div class="alts"><span>Just as needed:</span>${p.alts.map(a => `<label><input type="checkbox" data-unit="${esc(p.unitId)}" data-alt="${esc(a.key)}">${esc(a.name)} ${TYPE_NAME[p.seg.type].toLowerCase()} (${fmtNum(a.cnt)} on vs min ${fmtNum(a.min)}, ${a.rem} needed${a.via ? ', bump via ' + esc(a.via) : ''}${a.prio ? ', priority' : ''})</label>`).join('')}</div>` : '';
+      html += `<div class="pl${p.pre ? ' pre' : ''}${p.off ? ' off' : ''}"><span class="who"><label>${box}${esc(p.who)}</label></span><span class="muted">→</span>
         <span>${esc(p.h.name)}${p.kind === 'redeployed' ? '<span class="tag">already redeployed</span>' : p.pre ? '<span class="tag">already on schedule</span>' : p.phase === 'ext' ? '<span class="tag">program/clinic</span>' : ''}${p.kind === 'extra' ? '<span class="tag">redeployment</span>' : ''}${p.via ? `<span class="tag">bump via ${esc(p.via.name)}</span>` : ''}${p.prio ? '<span class="tag" style="color:var(--bad)">priority</span>' : ''}</span>
-        <span class="when">${TYPE_NAME[p.seg.type]} · ${esc(p.seg.label)}</span><span class="why">${esc(p.why)}</span></div>`;
+        <span class="when">${TYPE_NAME[p.seg.type]} · ${esc(p.seg.label)}</span><span class="why">${p.off ? 'Not approved — tick to put it back.' : esc((p.forced ? 'Your choice. ' : '') + p.why)}</span>${altHtml}</div>`;
+      if (p.off) continue;
       lines.push(`  ${p.who} -> ${p.h.name}${p.kind === 'tss' || p.pre && p.kind !== 'redeployed' ? '  ' + p.seg.label : ''}${p.via ? ' (bump via ' + p.via.name + ')' : ''}${p.kind === 'redeployed' ? ' (already redeployed)' : p.pre ? ' (already on schedule)' : ''}`);
     }
     html += '</div>';
   }
-  $('placements').innerHTML = html || '<p class="muted">No placements possible — no TSS time lines up with an open need.</p>';
+  $('placements').innerHTML = (html ? '<p class="small muted" style="margin:0 0 4px">Untick anything you don\'t agree with, or tick an alternative house. Only ticked moves go into the downloaded schedules.</p>' : '') + (html || '<p class="muted">No placements possible — no TSS time lines up with an open need.</p>');
+  state.byUnit = new Map(placements.filter(p => p.unitId).map(p => [p.unitId, p]));
 
   // open needs
   let open = '';
@@ -756,6 +785,18 @@ $('dlAll').onclick = async () => {
   docs.forEach(d => z.file(d.name, d.blob));
   download(await z.generateAsync({ type: 'blob' }), `${state.zipName} with TSS.zip`);
 };
+$('placements').addEventListener('change', ev => {
+  const cb = ev.target; if (!cb.dataset || !cb.dataset.unit) return;
+  const id = cb.dataset.unit, dec = state.decisions;
+  if (cb.dataset.alt) { dec.force.set(id, cb.dataset.alt); dec.skip.delete(id); }
+  else if (!cb.checked) {
+    const p = state.byUnit.get(id);
+    if (p) dec.last.set(id, { unitId: id, d: p.d, who: p.who, h: p.h, seg: p.seg, alts: p.alts });
+    dec.skip.add(id); dec.force.delete(id);
+  } else dec.skip.delete(id);
+  run();
+});
+$('resetChoices').onclick = () => { if (state) { state.decisions = null; run(); } };
 $('copyText').onclick = async () => {
   try { await navigator.clipboard.writeText(copyText); $('copyText').textContent = 'Copied'; } catch { prompt('Copy:', copyText); }
   setTimeout(() => $('copyText').textContent = 'Copy as text', 1500);
