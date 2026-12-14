@@ -77,6 +77,12 @@ select{font:inherit;padding:3px 6px;border-radius:6px;border:1px solid var(--lin
       <input type="file" id="file" accept=".zip,.docx" multiple hidden>
       <b>Drop the .zip or .docx files here</b><br><span class="small">or tap to choose</span>
     </label>
+    <div class="row" id="driveRow" style="margin-top:12px">
+      <button class="primary" id="loadWeek">Load next week from team drive</button>
+      <select id="weekPick" class="hidden" title="Week to load"></select>
+      <button id="pickFolder" class="hidden">Change folder</button>
+      <span class="small muted" id="driveNote"></span>
+    </div>
     <div id="loaded" class="small muted" style="margin-top:10px"></div>
   </section>
 
@@ -419,7 +425,7 @@ function parseTSS(info) {
 /* ---------- main flow ---------- */
 let state = null;
 
-async function loadFiles(fileList) {
+async function loadFiles(fileList, setName) {
   const docs = [];
   for (const f of fileList) {
     const buf = await f.arrayBuffer();
@@ -432,7 +438,7 @@ async function loadFiles(fileList) {
       state = { zipName: f.name.replace(/\.zip$/i, '') };
     } else if (/\.docx$/i.test(f.name)) docs.push({ name: f.name, buf });
   }
-  if (!state) state = { zipName: 'schedules' };
+  if (!state) state = { zipName: setName || 'schedules' };
   state.originals = docs;
   run();
 }
@@ -444,8 +450,10 @@ async function run() {
     try { infos.push(await readDoc(d.name, d.buf.slice(0))); }
     catch (e) { warns.push(`Couldn't open ${d.name}: ${e.message}`); }
   }
-  const tssInfo = infos.find(i => /tss staff/i.test(i.head) || /\btss\b/i.test(i.name));
-  const houseInfos = infos.filter(i => i !== tssInfo);
+  const notSched = infos.filter(i => !i.dayStarts.length);
+  if (notSched.length) warns.push(`Skipped (no schedule table): ${notSched.map(i => i.name).join(', ')}`);
+  const tssInfo = infos.find(i => i.dayStarts.length && (/tss staff/i.test(i.head) || /\btss\b/i.test(i.name)));
+  const houseInfos = infos.filter(i => i !== tssInfo && i.dayStarts.length);
   const houseNames = houseInfos.map(houseNameOf);
   const houses = houseInfos.map(i => parseHouse(i, houseNames));
   if (!tssInfo) warns.push('No TSS schedule found (looking for "TSS STAFF" at the top or TSS in the file name).');
@@ -774,6 +782,77 @@ function download(blob, name) {
 }
 
 /* ---------- wiring ---------- */
+/* ---------- team drive: remember the Schedules folder and load a week's folder with one click ---------- */
+const idb = (mode, fn) => new Promise((res, rej) => {
+  const open = indexedDB.open('tssPlace', 1);
+  open.onupgradeneeded = () => open.result.createObjectStore('kv');
+  open.onerror = () => rej(open.error);
+  open.onsuccess = () => { try { const tx = open.result.transaction('kv', mode); const r = fn(tx.objectStore('kv')); tx.oncomplete = () => res(r && r.result); tx.onerror = tx.onabort = () => rej(tx.error); } catch (e) { rej(e); } };
+});
+const getRoot = async () => { try { return await idb('readonly', st => st.get('schedulesDir')); } catch { return null; } };
+const saveRoot = async h => { try { await idb('readwrite', st => st.put(h, 'schedulesDir')); } catch {} };
+const WEEK_RE = /^(\d{1,2})\.(\d{1,2})\.(\d{2}|\d{4})$/;
+async function listWeeks(root) {
+  const weeks = [];
+  const scan = async dir => {
+    for await (const [name, h] of dir.entries()) {
+      if (h.kind !== 'directory') continue;
+      const m = name.trim().match(WEEK_RE);
+      if (m) { let y = +m[3]; if (y < 100) y += 2000; weeks.push({ name, h, date: new Date(y, m[1] - 1, +m[2]) }); }
+      else if (/^20\d\d$/.test(name.trim()) && dir === root) await scan(h); // year folders like 2027
+    }
+  };
+  await scan(root);
+  return weeks.sort((a, b) => a.date - b.date);
+}
+async function filesIn(dir) {
+  const out = [];
+  for await (const [name, h] of dir.entries())
+    if (h.kind === 'file' && /\.(docx|zip)$/i.test(name) && !/^~\$/.test(name)) out.push(await h.getFile());
+  return out;
+}
+let driveRoot = null, driveWeeks = [];
+async function connectDrive(forcePick) {
+  if (!window.showDirectoryPicker) { $('driveNote').textContent = 'Loading from a folder needs Chrome or Edge on a computer — drag and drop still works.'; return false; }
+  if (!forcePick && !driveRoot) driveRoot = await getRoot();
+  if (driveRoot && !forcePick) {
+    let perm = await driveRoot.queryPermission({ mode: 'read' });
+    if (perm !== 'granted') perm = await driveRoot.requestPermission({ mode: 'read' });
+    if (perm !== 'granted') return false;
+  } else {
+    alert('Choose your Schedules folder (the one with the dated week folders, e.g. G: › TAC › Area_3_Team_2 › Schedules). You only need to do this once.');
+    driveRoot = await window.showDirectoryPicker({ id: 'tss-schedules', mode: 'read' });
+    await saveRoot(driveRoot);
+  }
+  driveWeeks = await listWeeks(driveRoot);
+  if (!driveWeeks.length) { $('driveNote').textContent = `No dated week folders (like 12.17.26) found in "${driveRoot.name}". Use Change folder.`; $('pickFolder').classList.remove('hidden'); return false; }
+  const today = new Date(); today.setHours(0, 0, 0, 0);
+  const nextIdx = Math.max(0, driveWeeks.findIndex(w => w.date > today));
+  const pick = $('weekPick');
+  pick.innerHTML = driveWeeks.map((w, i) => `<option value="${i}"${i === (driveWeeks[nextIdx].date > today ? nextIdx : driveWeeks.length - 1) ? ' selected' : ''}>${esc(w.name)}${i === nextIdx && w.date > today ? ' (next week)' : ''}</option>`).join('');
+  pick.classList.remove('hidden'); $('pickFolder').classList.remove('hidden');
+  $('loadWeek').textContent = 'Load week';
+  return true;
+}
+async function loadWeek() {
+  const w = driveWeeks[+$('weekPick').value]; if (!w) return;
+  $('driveNote').textContent = `Loading ${w.name}…`;
+  let files = await filesIn(w.h);
+  if (!files.length) for await (const [, h] of w.h.entries()) if (h.kind === 'directory') files.push(...await filesIn(h)); // schedules kept one folder down
+  if (!files.length) { $('driveNote').textContent = `No Word files found in ${w.name}.`; return; }
+  $('driveNote').textContent = `${w.name}: ${files.length} file${files.length > 1 ? 's' : ''}`;
+  state = null; await loadFiles(files, w.name);
+}
+$('loadWeek').onclick = async () => {
+  try {
+    if (!driveWeeks.length && !(await connectDrive(false))) return;
+    await loadWeek();
+  } catch (e) { if (e.name !== 'AbortError') $('driveNote').textContent = "Couldn't open the folder: " + e.message; }
+};
+$('weekPick').onchange = () => loadWeek().catch(e => { $('driveNote').textContent = "Couldn't open the folder: " + e.message; });
+$('pickFolder').onclick = async () => { try { if (await connectDrive(true)) await loadWeek(); } catch (e) { if (e.name !== 'AbortError') $('driveNote').textContent = e.message; } };
+if (!window.showDirectoryPicker) $('driveRow').classList.add('hidden');
+
 const drop = $('drop');
 ['dragenter', 'dragover'].forEach(e => drop.addEventListener(e, ev => { ev.preventDefault(); drop.classList.add('over'); }));
 ['dragleave', 'drop'].forEach(e => drop.addEventListener(e, ev => { ev.preventDefault(); drop.classList.remove('over'); }));
