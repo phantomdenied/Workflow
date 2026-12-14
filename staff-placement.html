@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>TSS Placement</title>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf-lib/1.17.1/pdf-lib.min.js"></script>
 <style>
 :root{
   --bg:#f6f7f9; --panel:#fff; --ink:#1b1f24; --muted:#5d6670; --line:#dde1e6;
@@ -74,8 +75,8 @@ select{font:inherit;padding:3px 6px;border-radius:6px;border:1px solid var(--lin
 
   <section class="panel no-print">
     <label class="drop" id="drop">
-      <input type="file" id="file" accept=".zip,.docx" multiple hidden>
-      <b>Drop the .zip or .docx files here</b><br><span class="small">or tap to choose</span>
+      <input type="file" id="file" accept=".zip,.docx,.pdf" multiple hidden>
+      <b>Drop the .zip or .docx files here</b> <span class="small">(add BLANK TSS Times Tracking.pdf for time sheets)</span><br><span class="small">or tap to choose</span>
     </label>
     <div class="row" id="driveRow" style="margin-top:12px">
       <button class="primary" id="loadWeek">Load next week from team drive</button>
@@ -427,7 +428,7 @@ function parseTSS(info) {
 let state = null;
 
 async function loadFiles(fileList, setName) {
-  const docs = [];
+  const docs = []; let tracking = null, blankTss = null;
   for (const f of fileList) {
     const buf = await f.arrayBuffer();
     if (/\.zip$/i.test(f.name)) {
@@ -436,10 +437,14 @@ async function loadFiles(fileList, setName) {
         if (!/\.docx$/i.test(p) || /(^|\/)(~\$|\._|__MACOSX)/.test(p)) continue;
         docs.push({ name: p.split('/').pop(), buf: await z.file(p).async('arraybuffer') });
       }
-      state = { zipName: f.name.replace(/\.zip$/i, '') };
-    } else if (/\.docx$/i.test(f.name)) docs.push({ name: f.name, buf });
+      state = { ...(state || {}), zipName: f.name.replace(/\.zip$/i, '') };
+    } else if (/\.pdf$/i.test(f.name) && /times[\s_-]*tracking/i.test(f.name)) tracking = buf;
+    else if (/\.docx$/i.test(f.name) && /^blank\b.*\btss\b/i.test(f.name)) blankTss = { name: f.name, buf };
+    else if (/\.docx$/i.test(f.name)) docs.push({ name: f.name, buf });
   }
   if (!state) state = { zipName: setName || 'schedules' };
+  if (tracking) state.trackingPdf = tracking;
+  if (blankTss) { state.masterTss = blankTss.buf; if (!docs.some(d => /\btss\b/i.test(d.name))) docs.push(blankTss); }
   state.originals = docs;
   run();
 }
@@ -778,6 +783,55 @@ async function buildDocs() {
     info.zip.file('word/document.xml', xml);
     out.push({ name: d.name, changed: xml !== info.base || state.newNames?.has(d.name), blob: await info.zip.generateAsync({ type: 'blob', mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' }) });
   }
+  out.push(...await buildTimeSheets());
+  return out;
+}
+
+/* ---------- TSS Times Tracking sheets: one per TSS staff from the blank PDF ---------- */
+const DAY_AB = { sun: 'Su', mon: 'M', tue: 'Tu', wed: 'W', thu: 'Th', fri: 'F', sat: 'S' };
+const fmtDot = dt => `${String(dt.getMonth() + 1).padStart(2, '0')}.${String(dt.getDate()).padStart(2, '0')}.${String(dt.getFullYear() % 100).padStart(2, '0')}`;
+const parseDate = t => { const m = String(t || '').match(/(\d{1,2})[-\/.](\d{1,2})[-\/.](\d{2,4})/); if (!m) return null; let y = +m[3]; if (y < 100) y += 2000; return new Date(y, m[1] - 1, +m[2]); };
+const dayCode = dd => dd.ranges.length ? dd.ranges.map(r => r.label.replace(/\s+/g, '').toUpperCase()).join('/') : (dd.text.trim().replace(/\s*\n\s*/g, '/').toUpperCase() || 'PASS');
+// e.g. "M-Th 10P-8A F-Su PASS": same shift on days in a row are grouped (the week wraps), worked days first
+function assignedShift(days, dows) {
+  const codes = days.map(dayCode), n = codes.length;
+  if (!n) return '';
+  if (codes.every(c => c === codes[0])) return `${DAY_AB[dows[0]?.slice(0, 3).toLowerCase()] || ''}-${DAY_AB[dows[n - 1]?.slice(0, 3).toLowerCase()] || ''} ${codes[0]}`;
+  const runs = [];
+  let st = codes.findIndex((c, i) => c !== codes[(i - 1 + n) % n]);
+  for (let k = 0; k < n; ) { const i0 = (st + k) % n; let len = 1; while (k + len < n && codes[(st + k + len) % n] === codes[i0]) len++; runs.push({ i0, len, code: codes[i0] }); k += len; }
+  // start right after the longest PASS run so worked days come first
+  let lp = -1; runs.forEach((r, j) => { if (/^(PASS|OFF|)$/.test(r.code) && (lp < 0 || r.len > runs[lp].len)) lp = j; });
+  const ordered = lp < 0 ? runs : [...runs.slice(lp + 1), ...runs.slice(0, lp + 1)];
+  const ab = i => DAY_AB[(dows[i] || '').slice(0, 3).toLowerCase()] || `D${i + 1}`;
+  return ordered.map(r => `${r.len > 1 ? ab(r.i0) + '-' + ab((r.i0 + r.len - 1) % n) : ab(r.i0)} ${r.code}`).join(' ');
+}
+async function buildTimeSheets() {
+  const { tssInfo } = state.result;
+  if (!state.trackingPdf || !tssInfo || !window.PDFLib) return [];
+  const { PDFDocument, StandardFonts, rgb } = PDFLib;
+  const staff = parseTSS(tssInfo);
+  const start = state.weekDate || parseDate(tssInfo.dates[0]);
+  let master = [], minfo = null; // the blank master has no dates, so date it first so its columns can be read
+  if (state.masterTss) { try { minfo = await readDoc('master', await fillMasterDates(state.masterTss.slice(0), start || new Date())); master = parseTSS(minfo); } catch {} }
+  const dates = tssInfo.dayStarts.map((_, d) => parseDate(tssInfo.dates[d]) || (start && new Date(start.getFullYear(), start.getMonth(), start.getDate() + d)));
+  const out = [];
+  for (const s of staff) {
+    const pdf = await PDFDocument.load(state.trackingPdf.slice(0));
+    const pg = pdf.getPages()[0], f = await pdf.embedFont(StandardFonts.Helvetica);
+    const put = (t, x, y, size = 11, maxW = 0) => { t = String(t); if (maxW) while (size > 6 && f.widthOfTextAtSize(t, size) > maxW) size -= 0.5; pg.drawText(t, { x, y, size, font: f, color: rgb(0, 0, 0) }); };
+    const m = master.find(x => x.key === s.key);
+    put(s.name, 147, 698.8, 11, 155);
+    put(assignedShift((m || s).days, (m ? minfo : tssInfo).dows), 147, 666.8, 11, 155);
+    if (start) put(fmtDot(start), 399, 666.8);
+    s.days.slice(0, 7).forEach((dd, d) => {
+      const top = 585.5 - 38 * d;
+      if (dates[d]) put(fmtDot(dates[d]), 59.6, top - 30, 10);
+      const hrs = dd.ranges.reduce((a, r) => a + (r.e - r.s) / 60, 0);
+      if (hrs > 0) { const t = String(fmtNum(hrs)); put(t, 196 - f.widthOfTextAtSize(t, 11) / 2, top - 23); }
+    });
+    out.push({ name: `${state.zipName} ${s.last}, ${s.first} TSS Times Tracking.pdf`, changed: true, isNew: true, blob: new Blob([await pdf.save()], { type: 'application/pdf' }) });
+  }
   return out;
 }
 function download(blob, name) {
@@ -815,8 +869,8 @@ async function filesIn(dir) {
     if (h.kind === 'file' && /\.(docx|zip)$/i.test(name) && !/^~\$/.test(name)) out.push(await h.getFile());
   return out;
 }
-async function findMasterTSS(root) {
-  const isMaster = n => /^blank\b.*\btss\b.*\.docx$/i.test(n);
+async function findMasterTSS(root) { return findMaster(root, n => /^blank\b.*\btss\b.*\.docx$/i.test(n)); }
+async function findMaster(root, isMaster) {
   for await (const [name, h] of root.entries()) if (h.kind === 'file' && isMaster(name)) return h;
   for await (const [name, h] of root.entries())
     if (h.kind === 'directory' && /master/i.test(name)) for await (const [n2, h2] of h.entries()) if (h2.kind === 'file' && isMaster(n2)) return h2;
@@ -845,8 +899,9 @@ async function saveWeek() {
   if (perm !== 'granted') { alert('Saving needs permission to edit the folder.'); return; }
   const docs = (await buildDocs()).filter(d => d.changed);
   if (!docs.length) { alert('Nothing to save — no schedules changed.'); return; }
-  const replacing = docs.filter(d => !state.newNames?.has(d.name)).map(d => d.name), adding = docs.filter(d => state.newNames?.has(d.name)).map(d => d.name);
-  if (!confirm(`Save to the ${state.zipName} folder?\n\n` + (replacing.length ? `Replace (with only the ticked moves added):\n  ${replacing.join('\n  ')}\n\n` : '') + (adding.length ? `Add:\n  ${adding.join('\n  ')}\n\n` : '') + 'Close these files in Word first.')) return;
+  for (const d of docs) d.exists = await dir.getFileHandle(d.name).then(() => true, () => false);
+  const replacing = docs.filter(d => d.exists).map(d => d.name), adding = docs.filter(d => !d.exists).map(d => d.name);
+  if (!confirm(`Save to the ${state.zipName} folder?\n\n` + (replacing.length ? `Replace:\n  ${replacing.join('\n  ')}\n\n` : '') + (adding.length ? `Add:\n  ${adding.join('\n  ')}\n\n` : '') + 'Close these files in Word first.')) return;
   const failed = [];
   for (const d of docs) {
     try { const fh = await dir.getFileHandle(d.name, { create: true }); const wr = await fh.createWritable(); await wr.write(d.blob); await wr.close(); }
@@ -886,18 +941,23 @@ async function loadWeek() {
   if (!files.length) for await (const [, h] of w.h.entries()) if (h.kind === 'directory') files.push(...await filesIn(h)); // schedules kept one folder down
   if (!files.length) { $('driveNote').textContent = `No Word files found in ${w.name}.`; return; }
   const newNames = new Set();
+  const master = await findMasterTSS(driveRoot), masterFile = master && await master.getFile();
+  const trackH = await findMaster(driveRoot, n => /^blank\b.*times[\s_-]*tracking.*\.pdf$/i.test(n));
   // no TSS schedule in the week folder yet: start from the blank master and date it
   if (!files.some(f => /\btss\b/i.test(f.name))) {
-    const master = await findMasterTSS(driveRoot);
     if (master) {
-      const mf = await master.getFile();
+      const mf = masterFile;
       const name = mf.name.replace(/^blank\s*/i, w.name + ' ');
       files.push(new File([await fillMasterDates(await mf.arrayBuffer(), w.date)], name));
       newNames.add(name);
     }
   }
   $('driveNote').textContent = `${w.name}: ${files.length} file${files.length > 1 ? 's' : ''}${newNames.size ? ` (TSS schedule started from ${[...newNames][0].replace(w.name + ' ', 'BLANK ')})` : ''}`;
-  state = { zipName: w.name, weekDir: w.h, newNames }; await loadFiles(files, w.name);
+  state = { zipName: w.name, weekDir: w.h, weekDate: w.date, newNames,
+    masterTss: masterFile ? await masterFile.arrayBuffer() : null,
+    trackingPdf: trackH ? await (await trackH.getFile()).arrayBuffer() : null };
+  if (!trackH) $('driveNote').textContent += ' · no "BLANK TSS Times Tracking.pdf" found, so no time sheets';
+  await loadFiles(files, w.name);
 }
 $('loadWeek').onclick = async () => {
   try {
