@@ -827,7 +827,7 @@ async function buildTimeSheets() {
     s.days.slice(0, 7).forEach((dd, d) => {
       const top = 585.5 - 38 * d;
       if (dates[d]) put(fmtDot(dates[d]), 59.6, top - 30, 10);
-      if (dd.ranges.length) { const t = dayCode(dd); let sz = 11; while (sz > 6 && f.widthOfTextAtSize(t, sz) > 98) sz -= 0.5; put(t, 196 - f.widthOfTextAtSize(t, sz) / 2, top - 23, sz); }
+      { const t = dayCode(dd); /* shift times, or PASS (or whatever the sheet says, e.g. VAC) on days off */ let sz = 11; while (sz > 6 && f.widthOfTextAtSize(t, sz) > 98) sz -= 0.5; put(t, 196 - f.widthOfTextAtSize(t, sz) / 2, top - 23, sz); }
     });
     out.push({ name: `${state.zipName} ${s.last}, ${s.first} TSS Times Tracking.pdf`, changed: true, isNew: true, blob: new Blob([await pdf.save()], { type: 'application/pdf' }) });
   }
