@@ -386,21 +386,24 @@ function parseTSS(info) {
     const next = rows[i + 1];
     const homeRow = next && (!next.label || /^home$/i.test(next.label)) ? next : null;
     const s = { name: `${first} ${last}`.trim(), first, last, key: (last + ',' + first).toLowerCase(), label: lab, home: title(home), homeKey: home.toLowerCase(), noHouses, row: r, homeRow, days: [] };
-    s.days = info.dayStarts.map(st => {
-      const c = cellAt(r, st); const text = c ? c.text : '';
-      const { ranges, bad, fixes } = parseRanges(text);
-      const segs = [];
-      for (const rg of ranges) {
-        const types = typesOf(rg.s, rg.e);
-        types.forEach(t => {
-          const [a, b] = TYPE_WIN[t];
-          const label = types.length > 1 ? `${fmtMin(Math.max(rg.s, a))}-${fmtMin(Math.min(rg.e, b))}` : rg.label;
-          segs.push({ type: t, label, s: Math.max(rg.s, a) });
-        });
+    s.days = info.dayStarts.map(st => { const c = cellAt(r, st); return { text: c ? c.text : '', segs: [], ...parseRanges(c ? c.text : '') }; });
+    // split each worked range into house shifts; a range can run into the next day's 12-8 (e.g. 4p-8a)
+    s.days.forEach((dd, d) => {
+      for (const rg of dd.ranges) {
+        const parts = [];
+        for (const k of [0, 1]) for (const t of TYPES) {
+          const [a, b] = TYPE_WIN[t].map(x => x + k * 1440);
+          const ov = Math.max(0, Math.min(rg.e, b) - Math.max(rg.s, a));
+          if (ov >= 360 && s.days[d + k]) parts.push({ day: d + k, type: t, s: Math.max(rg.s, a) - k * 1440, abs0: (d + k) * 1440 + Math.max(rg.s, a) - k * 1440, abs1: (d + k) * 1440 + Math.min(rg.e, b) - k * 1440 });
+        }
+        if (!parts.length) { const t = typesOf(rg.s, rg.e)[0]; if (t) parts.push({ day: d, type: t, s: Math.max(rg.s, TYPE_WIN[t][0]), abs0: d * 1440 + rg.s, abs1: d * 1440 + rg.e }); }
+        parts.forEach(p => { p.label = parts.length > 1 ? `${fmtMin(p.abs0)}-${fmtMin(p.abs1)}` : rg.label; s.days[p.day].segs.push(p); });
       }
-      segs.sort((p, q) => p.s - q.s);
-      return { text, segs, bad, fixes, long: segs.length > 1 };
     });
+    // shifts that run straight into each other (e.g. 4p-12a then 12a-8a the next day) are one 16-hr double
+    const all = s.days.flatMap(dd => dd.segs).sort((p, q) => p.abs0 - q.abs0);
+    for (let i = 1; i < all.length; i++) if (Math.abs(all[i].abs0 - all[i - 1].abs1) <= 30) { all[i].prev = all[i - 1]; all[i - 1].next = all[i]; }
+    s.days.forEach(dd => dd.segs.sort((p, q) => p.s - q.s));
     staff.push(s);
   }
   return staff;
@@ -531,14 +534,14 @@ async function run() {
           if (allowed(s, h)) cands.push({ h, via: null });
           else if (allowBump) { const X = bumpVia(h, d, seg.type, []); if (X && allowed(s, X)) cands.push({ h, via: X }); }
         }
-        let note = '';
-        if (dd.long && k > 0) {
-          const first = dd.segs[0];
-          if (!first.at && anyNeed(s, d, first.type)) return; // place the first half first
+        let note = '', stay = false;
+        if (seg.prev) {
+          const first = seg.prev;
+          if (!first.at && anyNeed(s, first.day, first.type)) return; // place the first half of the double first
           if (first.at) {
             const A = first.at;
-            if (remaining(A, d, seg.type, phase) > 0 && allowed(s, A)) { cands = [{ h: A, via: null }]; note = `16-hr shift: stays at ${A.name}, which still needs ${TYPE_NAME[seg.type].toLowerCase()}`; }
-            else note = `16-hr shift: ${A.name}'s ${TYPE_NAME[seg.type].toLowerCase()} is covered by its own staff, so the second half moves`;
+            if (remaining(A, d, seg.type, phase) > 0 && allowed(s, A)) { cands = [{ h: A, via: null }]; stay = true; note = `16-hr shift: stays at ${A.name}, which still needs ${TYPE_NAME[seg.type].toLowerCase()}`; }
+            else note = `16-hr shift: ${A.name}'s ${TYPE_NAME[seg.type].toLowerCase()} is already covered, so the second half moves`;
           }
         }
         for (const { h, via } of cands) {
@@ -546,7 +549,8 @@ async function run() {
           const cnt = h.days[d].count[seg.type] ?? 0, min = h.mins?.[seg.type] || 1;
           const pe = prevEmpty(h, d, seg.type);
           const at = via || h;
-          const key = [cnt <= 0 ? 2 : pe ? 1 : 0, rem, -(cnt / min), via ? 0 : 1, 1, s.homeKey && at.key.startsWith(s.homeKey) ? 1 : 0];
+          // the second half of a double keeps first claim on the house it's already at
+          const key = [stay ? 3 : cnt <= 0 ? 2 : pe ? 1 : 0, rem, -(cnt / min), via ? 0 : 1, 1, s.homeKey && at.key.startsWith(s.homeKey) ? 1 : 0];
           if (!best || cmp(key, best.key) > 0) best = { key, kind: 'tss', s, d, seg, h, via, rem, cnt, min, note, pe };
         }
       }));
