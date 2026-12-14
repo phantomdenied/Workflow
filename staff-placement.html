@@ -44,6 +44,12 @@ table{border-collapse:collapse;width:100%;font-size:13.5px}
 th,td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--line);vertical-align:top}
 th{color:var(--muted);font-weight:600;font-size:12px;text-transform:uppercase;letter-spacing:.03em}
 select{font:inherit;padding:3px 6px;border-radius:6px;border:1px solid var(--line);background:var(--bg);color:var(--ink)}
+.miss{background:var(--bad);color:#fff;border-radius:6px;padding:9px 12px;font-weight:600;margin:6px 0}
+.fixbtns{display:flex;gap:6px;flex-wrap:wrap;margin:4px 0 8px}.fixbtns button{font-size:12.5px;padding:4px 9px}
+#tssPreview table{border-collapse:collapse;font-size:12px;min-width:640px}
+#tssPreview td{border:1px solid var(--line);padding:3px 5px;vertical-align:top;white-space:pre-line}
+#tssPreview tr.grey td{background:var(--soft);color:var(--muted)}
+#tssPreview td.new{background:var(--pill);font-weight:600}
 .warn{background:var(--warn-bg);color:var(--warn-ink);border-radius:6px;padding:7px 10px;font-size:13.5px;margin:6px 0}
 .stats{display:flex;gap:10px;flex-wrap:wrap;margin-bottom:6px}
 .stat{background:var(--soft);border-radius:8px;padding:8px 12px;min-width:120px}
@@ -114,7 +120,14 @@ select{font:inherit;padding:3px 6px;border-radius:6px;border:1px solid var(--lin
   <section class="panel hidden" id="flagPanel">
     <h2>Check these</h2>
     <p class="small muted" style="margin-top:0">Before any TSS placement: shifts where the count row doesn't match the staff actually scheduled (grey rows are vacant and not counted), or where Mins and the count row don't match NEEDS.</p>
+    <div id="fixNote" class="small muted"></div>
     <div class="table-wrap"><table id="flags"></table></div>
+  </section>
+
+  <section class="panel hidden" id="previewPanel">
+    <h2>TSS schedule preview</h2>
+    <p class="small muted" style="margin-top:0">The TSS schedule as it will be saved, with only the ticked moves. Shaded cells are what the tool filled in.</p>
+    <div class="table-wrap" id="tssPreview"></div>
   </section>
 </main>
 
@@ -462,6 +475,10 @@ async function run() {
   const houseInfos = infos.filter(i => i !== tssInfo && i.dayStarts.length);
   const houseNames = houseInfos.map(houseNameOf);
   const houses = houseInfos.map(i => parseHouse(i, houseNames));
+  houses.forEach(h => applyFixes(h));
+  const missing = EXPECTED_HOUSES.filter(n => !houses.some(h => h.key.startsWith(n.toLowerCase())));
+  if (!tssInfo) missing.push('TSS');
+  state.missing = missing;
   if (!tssInfo) warns.push('No TSS schedule found (looking for "TSS STAFF" at the top or TSS in the file name).');
   houses.filter(h => !h.mins).forEach(h => warns.push(`${h.name}: couldn't find the "Mins: x/x/x" line.`));
   houses.filter(h => !h.needsRow).forEach(h => warns.push(`${h.name}: no NEEDS row found.`));
@@ -502,10 +519,10 @@ async function run() {
       const c = dd.count[t]; if (c == null) return;
       const short = Math.max(0, Math.ceil(h.mins[t] - c));
       const listed = dd.tokens.filter(x => x.type === t && x.src === 'NEEDS').reduce((a, x) => a + x.n, 0);
-      const rc = dd.recount[t], issues = [];
-      if (Math.abs(rc - c) >= 1) issues.push(`count row says ${fmtNum(c)}, but ${rc} staff are scheduled (grey/vacant rows not counted)`);
-      if (short !== listed) issues.push(`${fmtNum(c)} on vs min ${fmtNum(h.mins[t])} = short ${short}, but NEEDS lists ${listed}`);
-      if (issues.length) flags.push({ house: h.name, day: dayLabel(d), type: TYPE_NAME[t], issues });
+      const rc = dd.recount[t], issues = [], fx = (state.fixes || {})[`${h.key}|${d}|${t}`] || {};
+      if (Math.abs(rc - c) >= 1 && !fx.keepCount) issues.push({ kind: 'count', to: rc, text: `count row says ${fmtNum(c)}, but ${rc} staff are scheduled (grey/vacant rows not counted)` });
+      if (short !== listed && !fx.keepNeeds) issues.push({ kind: 'needs', to: short, text: `${fmtNum(c)} on vs min ${fmtNum(h.mins[t])} = short ${short}, but NEEDS lists ${listed}` });
+      if (issues.length) flags.push({ key: `${h.key}|${d}|${t}`, t, house: h.name, day: dayLabel(d), type: TYPE_NAME[t], issues });
     }));
     h.days.forEach((dd, d) => dd.tokens.filter(x => !x.type).forEach(x => warns.push(`${h.name}, ${dayLabel(d)}: couldn't tell which shift the need "${x.base}" is for — skipped.`)));
   }
@@ -635,7 +652,7 @@ async function run() {
   const spare = [];
   for (const A of houses) A.days.forEach((dd, d) => TYPES.forEach(t => { const n = surplus(A, d, t); if (n >= 1) spare.push({ A, d, t, n }); }));
   state.result = { houses, staff, placements, flags, dayLabel, nDays, tssInfo, spare, houseNames };
-  $('warnings').innerHTML = warns.map(w => `<div class="warn">${esc(w)}</div>`).join('');
+  $('warnings').innerHTML = (state.missing?.length ? `<div class="miss">Missing schedule${state.missing.length > 1 ? 's' : ''}: ${state.missing.map(esc).join(', ')}. Placements are worked out without ${state.missing.length > 1 ? 'them' : 'it'}.</div>` : '') + warns.map(w => `<div class="warn">${esc(w)}</div>`).join('');
   renderResults();
 }
 const fmtNum = n => (n == null ? '?' : Number.isInteger(n) ? n : n.toFixed(1));
@@ -719,18 +736,69 @@ function renderResults() {
   }
   copyText = lines.join('\n');
 
-  $('flagPanel').classList.toggle('hidden', !flags.length);
-  $('flags').innerHTML = `<tr><th>House</th><th>Day</th><th>Shift</th><th>What doesn't match</th></tr>` +
-    flags.map(f => `<tr><td>${esc(f.house)}</td><td>${esc(f.day)}</td><td>${f.type}</td><td class="small">${f.issues.map(esc).join('<br>')}</td></tr>`).join('');
+  const SLB = { N: '12-8', D: '8-4', E: '4-12' };
+  const nFix = Object.keys(state.fixes || {}).length;
+  $('flagPanel').classList.toggle('hidden', !flags.length && !nFix);
+  $('fixNote').innerHTML = nFix ? `${nFix} shift${nFix > 1 ? 's' : ''} sorted out. <button id="undoFixes">Undo all</button>` : '';
+  $('flags').innerHTML = flags.length ? `<tr><th>House</th><th>Day</th><th>Shift</th><th>What doesn't match</th></tr>` +
+    flags.map(f => `<tr><td>${esc(f.house)}</td><td>${esc(f.day)}</td><td>${f.type}</td><td class="small">${f.issues.map(i => `${esc(i.text)}<div class="fixbtns">
+      <button data-fix="${esc(f.key)}" data-kind="${i.kind}" data-act="keep">Keep as is</button>
+      <button class="primary" data-fix="${esc(f.key)}" data-kind="${i.kind}" data-act="set" data-to="${i.to}">${i.kind === 'count' ? `Change count to ${i.to}` : i.to > 0 ? `Change NEEDS to ${SLB[f.t]}${i.to > 1 ? ' x' + i.to : ''}` : `Remove the ${SLB[f.t]} need`}</button></div>`).join('')}</td></tr>`).join('')
+    : '<tr><td class="small muted">Nothing left to check.</td></tr>';
+  renderPreview();
 }
 
 /* ---------- writing the updated documents ---------- */
-async function buildDocs() {
+const EXPECTED_HOUSES = ['Orchard', 'Heritage', 'Mistler', 'Riverview', 'Spruce'];
+// fixes chosen under "Check these": { 'house|day|type': { count, needs, keepCount, keepNeeds } }
+function applyFixes(h, write) {
+  const SLB = { N: '12-8', D: '8-4', E: '4-12' };
+  for (const [k, fx] of Object.entries(state.fixes || {})) {
+    const [hk, ds, t] = k.split('|'); if (hk !== h.key) continue;
+    const d = +ds, dd = h.days[d]; if (!dd) continue;
+    if (fx.count != null) {
+      dd.count[t] = dd.count0[t] = fx.count;
+      if (write && h.countRow[t]) { const c = ensureCell(h.info, h.countRow[t], h.info.dayStarts[d]); if (c) { setLines(c.tc, [String(fx.count)]); c.text = String(fx.count); } }
+    }
+    if (fx.needs != null) {
+      dd.tokens = dd.tokens.filter(x => !(x.src === 'NEEDS' && x.type === t && !x.extra));
+      dd.tokens.push({ src: 'NEEDS', base: SLB[t], n: fx.needs, orig: -1, type: t, extra: false });
+    }
+  }
+}
+document.addEventListener('click', ev => {
+  const b = ev.target.closest('[data-fix]');
+  if (b) {
+    const fx = (state.fixes ||= {})[b.dataset.fix] ||= {};
+    if (b.dataset.act === 'keep') fx[b.dataset.kind === 'count' ? 'keepCount' : 'keepNeeds'] = true;
+    else fx[b.dataset.kind] = +b.dataset.to;
+    run(); return;
+  }
+  if (ev.target.id === 'undoFixes') { state.fixes = {}; run(); }
+});
+let previewSeq = 0;
+async function renderPreview() {
+  const seq = ++previewSeq, el = $('tssPreview');
+  if (!state.result?.tssInfo) { $('previewPanel').classList.add('hidden'); return; }
+  try {
+    const { tss, orig } = await buildDocs({ previewOnly: true });
+    if (seq !== previewSeq || !tss) return;
+    const before = new Map(orig.rows.map((r, i) => [i, new Map(r.cells.map(c => [c.start, c.text]))]));
+    el.innerHTML = '<table>' + tss.rows.map((r, i) => {
+      const cells = rowCells(r.tr);
+      return `<tr${r.grey ? ' class="grey"' : ''}>` + cells.map(c => `<td colspan="${c.span}"${(before.get(i)?.get(c.start) ?? '') !== c.text ? ' class="new"' : ''}>${esc(c.text)}</td>`).join('') + '</tr>';
+    }).join('') + '</table>';
+    $('previewPanel').classList.remove('hidden');
+  } catch (e) { el.textContent = "Couldn't build the preview: " + e.message; $('previewPanel').classList.remove('hidden'); }
+}
+
+async function buildDocs(opts = {}) {
   const { houses, placements, tssInfo } = state.result;
   // re-read fresh copies so repeated downloads don't double-write
   const fresh = {};
   for (const d of state.originals) { fresh[d.name] = await readDoc(d.name, d.buf.slice(0)); fresh[d.name].base = new XMLSerializer().serializeToString(fresh[d.name].doc); }
   const map = new Map(houses.map(h => [h, parseHouse(fresh[h.info.name], state.result.houseNames)]));
+  for (const h of map.values()) applyFixes(h, true);
   const tss = tssInfo ? fresh[tssInfo.name] : null;
   const tssStaff = tss ? parseTSS(tss) : [];
 
@@ -776,6 +844,7 @@ async function buildDocs() {
       if (c.text) lines.forEach(l => { if (!c.text.includes(l)) appendLine(c.tc, l); }); else setLines(c.tc, lines);
     });
   }
+  if (opts.previewOnly) return { tss, orig: tssInfo };
   const out = [];
   for (const d of state.originals) {
     const info = fresh[d.name];
