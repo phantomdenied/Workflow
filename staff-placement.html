@@ -907,7 +907,12 @@ $('loadWeek').onclick = async () => {
 };
 $('weekPick').onchange = () => loadWeek().catch(e => { $('driveNote').textContent = "Couldn't open the folder: " + e.message; });
 $('pickFolder').onclick = async () => { try { if (await connectDrive(true)) await loadWeek(); } catch (e) { if (e.name !== 'AbortError') $('driveNote').textContent = e.message; } };
-if (!window.showDirectoryPicker) $('driveRow').classList.add('hidden');
+if (!window.showDirectoryPicker) {
+  $('loadWeek').disabled = true;
+  $('driveNote').textContent = window.isSecureContext === false
+    ? 'Team drive loading needs the page opened from a saved file or https, not this address.'
+    : 'Team drive loading only works in Chrome or Edge on a computer. Open this page there to use it.';
+}
 
 const drop = $('drop');
 ['dragenter', 'dragover'].forEach(e => drop.addEventListener(e, ev => { ev.preventDefault(); drop.classList.add('over'); }));
