@@ -562,7 +562,7 @@ async function run() {
   const anyNeed = (s, d, t) => houses.some(h => allowed(s, h) && (remaining(h, d, t, 'reg') > 0 || remaining(h, d, t, 'ext') > 0));
   // bumps are a last resort: first place everything that can go direct, then let leftovers bump
   // your approval choices: unticked moves are skipped, a ticked alternative forces that house
-  const dec = state.decisions || (state.decisions = { skip: new Set(), force: new Map(), last: new Map() });
+  const dec = state.decisions || (state.decisions = { skip: new Set(), force: new Map(), last: new Map(), extraAt: new Map() });
   let best = null;
   const consider = (unitId, opts, base) => {
     if (dec.skip.has(unitId) || !opts.length) return;
@@ -649,6 +649,19 @@ async function run() {
   }
   function cmp(a, b) { for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return a[i] - b[i]; return 0; }
 
+  // unused TSS shifts you chose to put in as an extra at a house
+  staff.forEach(s => s.days.forEach((dd, d) => dd.segs.forEach(seg => {
+    const id = `e|${s.key}|${seg.day}|${seg.type}`, hk = dec.extraAt.get(id);
+    const h = hk && houses.find(x => x.key === hk);
+    if (seg.at || !h || !allowed(s, h)) return;
+    seg.at = h;
+    const hd = h.days[d], before = hd.count[seg.type] ?? 0;
+    hd.count[seg.type] = before + 1;
+    const et = hd.tokens.find(x => x.src === 'EXTRAS' && x.type === seg.type && !x.extra);
+    if (et) et.n++; else hd.tokens.push({ src: 'EXTRAS', base: SHIFT_LABEL[seg.type], n: 1, orig: 0, type: seg.type, extra: false });
+    placements.push({ unitId: id, asExtra: true, alts: [], kind: 'tss', s, who: s.name, d, seg, h, phase: 'reg', prio: false, why: `Put in as an extra at ${h.name} (${fmtNum(before)} on vs min ${fmtNum(h.mins?.[seg.type] ?? '?')})` });
+  })));
+
   const spare = [];
   for (const A of houses) A.days.forEach((dd, d) => TYPES.forEach(t => { const n = surplus(A, d, t); if (n >= 1) spare.push({ A, d, t, n }); }));
   state.result = { houses, staff, placements, flags, dayLabel, nDays, tssInfo, spare, houseNames };
@@ -728,8 +741,10 @@ function renderResults() {
   }
   $('openNeeds').innerHTML = open;
 
-  $('unused').innerHTML = unused.length ? `<h3>TSS time not used</h3><div class="table-wrap"><table><tr><th>Day</th><th>Staff</th><th>Shift</th></tr>` +
-    unused.sort((a, b) => a.d - b.d).map(u => `<tr><td>${esc(dayLabel(u.d))}</td><td>${esc(u.s.name)}</td><td>${esc(u.g.label)}</td></tr>`).join('') + '</table></div>' : '';
+  const canGo = s => houses.filter(h => !(h.sex && s.sex && h.sex !== s.sex) && !s.no.has(h.key))
+    .sort((a, b) => (b.key.startsWith(s.homeKey || '~') ? 1 : 0) - (a.key.startsWith(s.homeKey || '~') ? 1 : 0));
+  $('unused').innerHTML = unused.length ? `<h3>TSS time not used</h3><div class="table-wrap"><table><tr><th>Day</th><th>Staff</th><th>Shift</th><th>Put as an extra</th></tr>` +
+    unused.sort((a, b) => a.d - b.d).map(u => `<tr><td>${esc(dayLabel(u.d))}</td><td>${esc(u.s.name)}</td><td>${esc(u.g.label)}</td><td><select data-extra="${esc(`e|${u.s.key}|${u.g.day}|${u.g.type}`)}"><option value="">Leave unused</option>${canGo(u.s).map(h => `<option value="${esc(h.key)}">Extra at ${esc(h.name)} (${fmtNum(h.days[u.g.day].count[u.g.type])} on)</option>`).join('')}</select></td></tr>`).join('') + '</table></div>' : '';
   if (state.result.spare.length) {
     $('unused').insertAdjacentHTML('beforeend', `<h3>Extra house staff not needed elsewhere</h3><div class="table-wrap"><table><tr><th>Day</th><th>House</th><th>Shift</th><th>Extra</th></tr>` +
       state.result.spare.map(x => `<tr><td>${esc(dayLabel(x.d))}</td><td>${esc(x.A.name)}</td><td>${TYPE_NAME[x.t]}</td><td>${x.n}</td></tr>`).join('') + '</table></div>');
@@ -1053,9 +1068,14 @@ $('dlAll').onclick = async () => {
   docs.forEach(d => z.file(d.name, d.blob));
   download(await z.generateAsync({ type: 'blob' }), `${state.zipName} with TSS.zip`);
 };
+$('unused').addEventListener('change', ev => {
+  const sel = ev.target; if (!sel.dataset?.extra || !sel.value) return;
+  state.decisions.extraAt.set(sel.dataset.extra, sel.value); run();
+});
 $('placements').addEventListener('change', ev => {
   const cb = ev.target; if (!cb.dataset || !cb.dataset.unit) return;
   const id = cb.dataset.unit, dec = state.decisions;
+  if (id.startsWith('e|')) { if (!cb.checked) dec.extraAt.delete(id); run(); return; } // unticking an extra sends the shift back to "not used"
   if (cb.dataset.alt) { dec.force.set(id, cb.dataset.alt); dec.skip.delete(id); }
   else if (!cb.checked) {
     const p = state.byUnit.get(id);
